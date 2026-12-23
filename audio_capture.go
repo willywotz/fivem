@@ -270,6 +270,17 @@ func openAudioCapture(endpointID string, loopback bool) (*audioCapture, error) {
 
 func (c *audioCapture) Format() audioformat.Format { return c.format }
 
+// silentBlock returns a silent buffer; unsigned 8-bit PCM uses 128 as zero.
+func silentBlock(f audioformat.Format, n int) []byte {
+	out := make([]byte, n)
+	if f.BytesPerSample == 1 && !f.Float {
+		for i := range out {
+			out[i] = 128
+		}
+	}
+	return out
+}
+
 func (c *audioCapture) Read() ([]byte, bool, error) {
 	if c.closed {
 		return nil, false, fmt.Errorf("capture closed")
@@ -294,7 +305,7 @@ func (c *audioCapture) Read() ([]byte, bool, error) {
 	n := int(frames) * c.blockAlign
 	var out []byte
 	if flags&wca.AUDCLNT_BUFFERFLAGS_SILENT != 0 || data == nil {
-		out = make([]byte, n)
+		out = silentBlock(c.format, n)
 	} else {
 		out = append([]byte(nil), unsafe.Slice(data, n)...)
 	}

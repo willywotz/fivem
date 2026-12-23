@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/moutend/go-wca/pkg/wca"
+	"github.com/willywotz/fivem/internal/audioformat"
 )
 
 func extensibleRaw(guid []byte) []byte {
@@ -60,5 +61,20 @@ func TestCaptureFormatRejectsBadInput(t *testing.T) {
 	float8 := &wca.WAVEFORMATEX{WFormatTag: 3, NChannels: 1, NSamplesPerSec: 48000, WBitsPerSample: 8}
 	if _, err := captureFormat(float8, nil); err == nil {
 		t.Error("8-bit float: want error")
+	}
+}
+
+func TestSilentBlock(t *testing.T) {
+	got := silentBlock(audioformat.Format{Channels: 1, BytesPerSample: 1}, 3)
+	for i, b := range got {
+		if b != 128 {
+			t.Fatalf("byte %d = %d, want 128", i, b)
+		}
+	}
+	zeros := silentBlock(audioformat.Format{Channels: 1, BytesPerSample: 2}, 4)
+	for i, b := range zeros {
+		if b != 0 {
+			t.Fatalf("byte %d = %d, want 0", i, b)
+		}
 	}
 }

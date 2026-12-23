@@ -99,16 +99,22 @@ func (h *audioHub) Handle(c *wsConn, s Signal) bool {
 		if s.MachineID != "" {
 			if prev, ok := h.helperByConn[c]; ok && prev != s.MachineID && h.helpers[prev] == c {
 				delete(h.helpers, prev)
+				for sid, ses := range h.sessions {
+					if ses.machineID == prev {
+						if ses.helper == c {
+							outs = append(outs, outgoing{c, Signal{Action: "audio_stop", SessionID: sid}})
+						}
+						outs = append(outs, outgoing{ses.browser, Signal{Action: "audio_error", SessionID: sid, Message: "helper re-registered"}})
+						delete(h.sessions, sid)
+					}
+				}
 			}
 			if old := h.helpers[s.MachineID]; old != nil && old != c {
 				delete(h.helperByConn, old)
-				stopped := make(map[*wsConn]bool)
 				for sid, ses := range h.sessions {
 					if ses.machineID == s.MachineID {
-						if ses.helper == old && !stopped[old] {
-							stop := Signal{Action: "audio_stop", SessionID: sid}
-							outs = append(outs, outgoing{old, stop})
-							stopped[old] = true
+						if ses.helper != nil {
+							outs = append(outs, outgoing{ses.helper, Signal{Action: "audio_stop", SessionID: sid}})
 						}
 						outs = append(outs, outgoing{ses.browser, Signal{Action: "audio_error", SessionID: sid, Message: "helper reconnected"}})
 						delete(h.sessions, sid)

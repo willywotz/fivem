@@ -176,6 +176,16 @@ func (h *audioHelper) sendError(sessionID, msg string) {
 	}
 }
 
+// sendErrorIfFree sends an error only when no newer session uses the ID.
+func (h *audioHelper) sendErrorIfFree(sessionID, msg string) {
+	h.mu.Lock()
+	free := h.sessions[sessionID] == nil
+	h.mu.Unlock()
+	if free {
+		h.sendError(sessionID, msg)
+	}
+}
+
 func (h *audioHelper) stopSession(id string) {
 	h.mu.Lock()
 	ses := h.sessions[id]
@@ -388,7 +398,7 @@ func (h *audioHelper) runOffer(ctx context.Context, ses *audioSession, source au
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed || state == webrtc.PeerConnectionStateDisconnected {
 			if h.stopIf(ses) {
-				h.sendError(sig.SessionID, "connection closed")
+				h.sendErrorIfFree(sig.SessionID, "connection closed")
 			}
 		}
 	})
@@ -426,7 +436,7 @@ func (h *audioHelper) runOffer(ctx context.Context, ses *audioSession, source au
 	if err := sender.Run(ctx); err != nil && ctx.Err() == nil {
 		slog.Error("audio sender stopped", "err", err)
 		if h.stopIf(ses) {
-			h.sendError(sig.SessionID, err.Error())
+			h.sendErrorIfFree(sig.SessionID, err.Error())
 		}
 		_ = capture.Close()
 		return
