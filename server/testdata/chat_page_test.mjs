@@ -74,6 +74,7 @@ class El {
   dispatch(type, event = {}) {
     event.target = event.target || this;
     event.preventDefault = event.preventDefault || (() => {});
+    event.stopPropagation = event.stopPropagation || (() => {});
     for (const fn of this.listeners[type] || []) fn(event);
   }
   click() { this.dispatch('click'); }
@@ -245,18 +246,13 @@ assert.equal($('messageInput').disabled, false);
 const sourceButtons = () => $('audioSources').children;
 assert.equal(sourceButtons().length, 2);
 assert.ok(sourceButtons()[0].classList.contains('selected'), 'default source selected');
-assert.equal(sourceButtons()[0].getAttribute('aria-checked'), 'true');
-assert.equal($('audioListen').disabled, false);
-sourceButtons()[0].dispatch('keydown', { key: 'ArrowDown' });
-assert.ok(sourceButtons()[1].classList.contains('selected'), 'arrow key selects next source');
-assert.equal(sourceButtons()[1].tabIndex, 0);
-assert.equal(sourceButtons()[0].tabIndex, -1);
-sourceButtons()[1].dispatch('keydown', { key: 'ArrowUp' });
-assert.ok(sourceButtons()[0].classList.contains('selected'), 'arrow key selects previous source');
+const listenBtns = () => $('audioSources').querySelectorAll('.source-listen');
+assert.equal(listenBtns().length, 2, 'each source row has its own Listen button');
+assert.equal(listenBtns()[0].disabled, false);
+assert.ok(listenBtns()[0].getAttribute('aria-label').includes('Mic'));
 sourceButtons()[1].click();
 assert.ok(sourceButtons()[1].classList.contains('selected'), 'clicked source selected');
 assert.ok(!sourceButtons()[0].classList.contains('selected'));
-assert.equal(sourceButtons()[1].getAttribute('aria-checked'), 'true');
 sourceButtons()[0].click();
 assert.ok(sourceButtons()[0].classList.contains('selected'));
 
@@ -269,8 +265,8 @@ assert.equal($('machinePill').textContent, 'Offline');
 assert.equal($('screenshotBtn').disabled, true);
 assert.equal($('messageInput').disabled, true);
 assert.equal($('messageInput').value, '', 'm2 has no draft');
-assert.equal($('audioListen').disabled, true);
 assert.equal($('audioSourceEmpty').hidden, false, 'offline machine with no sources shows empty note');
+assert.equal($('audioStopAll').disabled, true);
 assert.equal($('commandHint').textContent, 'Machine is offline.');
 findMachineButton('alice@host-a').click();
 assert.equal($('machineName').textContent, 'alice@host-a');
@@ -285,7 +281,6 @@ carol.click();
 assert.equal($('machineName').textContent, 'carol@host-c');
 assert.equal($('machinePill').textContent, 'Online');
 assert.equal($('screenshotBtn').disabled, false, 'registered machine supports screenshot');
-assert.equal($('audioListen').disabled, true, 'registered-only machine has no audio source');
 assert.equal($('audioSourceEmpty').hidden, false, 'registered-only machine shows empty note');
 findMachineButton('alice@host-a').click();
 
@@ -370,7 +365,7 @@ const statsFor = type => new Map([
   ['p1', { id: 'p1', type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'l1', remoteCandidateId: 'r1' }],
 ]);
 const ticks = async () => { await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)); };
-$('audioListen').click();
+sourceButtons()[0].querySelectorAll('.source-listen')[0].click();
 await ticks();
 await ticks();
 const offer = env.sent.map(m => { try { return JSON.parse(m.data); } catch { return null; } }).find(d => d && d.action === 'audio_offer');

@@ -55,7 +55,7 @@ button { cursor: pointer; }
 
 .app {
     display: grid;
-    grid-template-columns: 264px minmax(0, 1fr) 320px;
+    grid-template-columns: 264px minmax(0, 1fr) 380px;
     height: 100dvh;
     background: var(--bg);
 }
@@ -257,51 +257,61 @@ button { cursor: pointer; }
 }
 .audio-panel select:focus-visible { outline-offset: 0; border-color: var(--accent); }
 .audio-panel select:disabled { color: var(--text-muted); border-color: var(--border); }
-.audio-actions { display: flex; gap: 8px; }
-.audio-actions > * { flex: 1; }
+.sessions-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sessions-head h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.sessions-head .ghost-btn { margin-left: 0; }
 .sessions { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
-.sessions h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
 .session {
     display: flex; flex-direction: column; gap: 8px;
     background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm);
     padding: 10px;
 }
-.session-top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.session-label { flex: 1 1 100%; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
-.session-state { font-size: 12px; color: var(--text-muted); }
+.session-top { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.session-label { flex: 1 1 auto; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-state { flex: 0 0 auto; font-size: 12px; color: var(--text-muted); }
 .mode-badge {
-    font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
+    flex: 0 0 auto; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
     border: 1px solid var(--border); color: var(--text-muted);
 }
 .mode-badge:empty { display: none; }
 .mode-badge.direct { color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
 .mode-badge.relay { color: #FCD34D; border-color: rgba(245, 158, 11, 0.4); }
-.session-stop { margin-left: auto; min-height: 36px; padding: 0 10px; }
+.session-stop { margin-left: 0; flex: 0 0 auto; min-height: 36px; padding: 0 10px; }
 .session audio { width: 100%; height: 36px; }
 .source-list { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
 .source-list .source-item:focus-visible { outline-offset: -2px; }
 .source-item {
-    display: flex; align-items: center; gap: 10px; width: 100%;
-    min-height: 44px; padding: 8px 10px; text-align: left;
+    display: flex; align-items: center; gap: 8px; width: 100%;
+    min-height: 44px; padding: 6px 8px 6px 10px; text-align: left;
     background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm);
-    color: var(--text);
+    color: var(--text); cursor: pointer;
     transition: background 150ms ease, border-color 150ms ease;
 }
-.source-item:hover:not(:disabled) { background: var(--muted); border-color: var(--border-strong); }
+.source-item:hover:not(.disabled) { background: var(--muted); border-color: var(--border-strong); }
 .source-item.selected { background: var(--muted); border-color: var(--accent); }
-.source-item:disabled { color: var(--text-muted); cursor: not-allowed; }
+.source-item.disabled { color: var(--text-muted); cursor: not-allowed; }
 .source-radio {
     width: 16px; height: 16px; border-radius: 50%; flex: 0 0 auto;
     border: 2px solid var(--border-strong); display: grid; place-items: center;
 }
 .source-item.selected .source-radio { border-color: var(--accent); }
 .source-item.selected .source-radio::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-.source-text { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
-.source-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
-.source-meta { font-size: 12px; color: var(--text-muted); }
-.source-tag {
-    margin-left: auto; flex: 0 0 auto; padding: 1px 8px; border-radius: 999px;
+.source-name { flex: 1 1 auto; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.source-kind, .source-tag {
+    flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
     border: 1px solid var(--border); font-size: 11px; color: var(--text-muted);
+}
+.source-listen {
+    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px;
+    min-height: 34px; padding: 0 9px; border-radius: 8px;
+    background: var(--accent); border: 1px solid var(--accent); color: var(--on-accent);
+    font-size: 12px; font-weight: 600;
+    transition: background 150ms ease, border-color 150ms ease;
+}
+.source-listen:hover:not(:disabled) { background: #7DD3FC; border-color: #7DD3FC; }
+.source-listen:disabled { background: var(--card); border-color: var(--border); color: var(--text-muted); cursor: not-allowed; }
+@media (pointer: coarse) {
+    .source-listen { min-height: 44px; }
 }
 .session-empty { margin: 0; font-size: 13px; color: var(--text-muted); }
 .session-empty[hidden] { display: none; }
@@ -389,17 +399,13 @@ button { cursor: pointer; }
             <p id="audioMachineLabel" class="audio-machine">No machine selected</p>
         </div>
         <div id="audioSourceLabel" class="field-label">Source</div>
-        <div id="audioSources" class="source-list" role="radiogroup" aria-labelledby="audioSourceLabel"></div>
+        <div id="audioSources" class="source-list" role="group" aria-labelledby="audioSourceLabel"></div>
         <p id="audioSourceEmpty" class="session-empty">No audio sources for this machine.</p>
-        <div class="audio-actions">
-            <button id="audioListen" class="btn-primary" type="button" disabled>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></svg>
-                Listen
-            </button>
-            <button id="audioStopAll" class="cmd-btn" type="button" disabled>Stop all</button>
-        </div>
         <section class="sessions" aria-label="Active audio sessions">
-            <h3>Active sessions</h3>
+            <div class="sessions-head">
+                <h3>Active sessions</h3>
+                <button id="audioStopAll" class="ghost-btn" type="button" disabled>Stop all</button>
+            </div>
             <div id="audioSessions"></div>
             <p id="audioEmpty" class="session-empty">No active sessions.</p>
         </section>
@@ -433,7 +439,6 @@ const els = {
     audioMachineLabel: document.getElementById('audioMachineLabel'),
     audioSources: document.getElementById('audioSources'),
     audioSourceEmpty: document.getElementById('audioSourceEmpty'),
-    audioListen: document.getElementById('audioListen'),
     audioStopAll: document.getElementById('audioStopAll'),
     audioSessions: document.getElementById('audioSessions'),
     audioEmpty: document.getElementById('audioEmpty'),
@@ -931,9 +936,10 @@ function updateControls() {
     else if (!open) els.commandHint.textContent = 'Waiting for connection...';
     else els.commandHint.textContent = '';
 
-    const selectedSource = selectedAudioSource(m);
-    els.audioListen.disabled = !(open && canUseMachine && selectedSource);
     els.audioStopAll.disabled = state.sessions.length === 0;
+    for (const btn of els.audioSources.querySelectorAll('.source-listen')) {
+        btn.disabled = !(open && canUseMachine);
+    }
 }
 
 function updateStatus(status) {
@@ -1150,55 +1156,47 @@ function renderAudioPanel() {
         selected = sources.find(s => s.is_default) || sources[0];
         if (m) state.sourceByMachine.set(m.machine_id, selected.id);
     }
-    const key = (m ? [m.machine_id, m.online, selected ? selected.id : '', sources.map(s => [s.id, s.name, s.kind, s.is_default].join(':')).join('|')].join('#') : 'none');
+    const enabled = !!(m && m.online);
+    const key = (m ? [m.machine_id, m.hostname, m.username, enabled, selected ? selected.id : '', sources.map(s => [s.id, s.name, s.kind, s.is_default].join(':')).join('|')].join('#') : 'none');
     if (state.audioPanelKey !== key) {
         state.audioPanelKey = key;
         els.audioSources.innerHTML = '';
-        const buttons = [];
-        const pick = (idx, focus) => {
-            if (!m || !m.online) return;
-            const target = buttons[idx];
-            if (!target) return;
+        const rows = [];
+        const pick = idx => {
+            if (!enabled) return;
+            if (!rows[idx]) return;
             state.sourceByMachine.set(m.machine_id, sources[idx].id);
-            buttons.forEach((b, i) => {
-                const isSelected = i === idx;
-                b.classList[isSelected ? 'add' : 'remove']('selected');
-                b.setAttribute('aria-checked', isSelected ? 'true' : 'false');
-                b.tabIndex = isSelected ? 0 : -1;
+            rows.forEach((row, i) => {
+                row.classList[i === idx ? 'add' : 'remove']('selected');
             });
-            if (focus) target.focus();
             updateControls();
         };
         sources.forEach((s, i) => {
-            const btn = document.createElement('button');
-            btn.type = 'button';
+            const row = document.createElement('div');
             const isSelected = !!(selected && s.id === selected.id);
-            btn.className = 'source-item' + (isSelected ? ' selected' : '');
-            btn.setAttribute('role', 'radio');
-            btn.setAttribute('aria-checked', isSelected ? 'true' : 'false');
-            btn.tabIndex = isSelected ? 0 : -1;
-            btn.disabled = !(m && m.online);
+            row.className = 'source-item' + (isSelected ? ' selected' : '') + (enabled ? '' : ' disabled');
+            row.setAttribute('data-source-id', s.id);
             const radio = el('span', 'source-radio');
             radio.setAttribute('aria-hidden', 'true');
-            const text = el('span', 'source-text');
-            text.appendChild(el('span', 'source-name', s.name));
-            text.appendChild(el('span', 'source-meta', s.kind));
-            btn.append(radio, text);
-            if (s.is_default) btn.appendChild(el('span', 'source-tag', 'default'));
-            btn.addEventListener('click', () => pick(i, false));
-            btn.addEventListener('keydown', event => {
-                let next = -1;
-                if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = (i + 1) % sources.length;
-                else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = (i - 1 + sources.length) % sources.length;
-                else if (event.key === 'Home') next = 0;
-                else if (event.key === 'End') next = sources.length - 1;
-                if (next >= 0) {
-                    event.preventDefault();
-                    pick(next, true);
-                }
+            const name = el('span', 'source-name', s.name);
+            name.title = s.name + ' (' + s.kind + ')';
+            row.append(radio, name, el('span', 'source-kind', s.kind));
+            if (s.is_default) row.appendChild(el('span', 'source-tag', 'default'));
+            const listen = document.createElement('button');
+            listen.type = 'button';
+            listen.className = 'source-listen';
+            listen.textContent = 'Listen';
+            listen.disabled = !(wsOpen() && enabled);
+            listen.setAttribute('aria-label', 'Listen to ' + s.name + ' (' + s.kind + ')');
+            listen.addEventListener('click', event => {
+                event.stopPropagation();
+                pick(i);
+                listenSource(m, s);
             });
-            buttons.push(btn);
-            els.audioSources.appendChild(btn);
+            row.appendChild(listen);
+            row.addEventListener('click', () => pick(i));
+            rows.push(row);
+            els.audioSources.appendChild(row);
         });
     }
     els.audioSourceEmpty.hidden = sources.length > 0;
@@ -1215,7 +1213,7 @@ function updateSessionRow(s) {
     s.stateEl.textContent = s.state;
     s.modeEl.textContent = s.mode;
     s.modeEl.className = 'mode-badge' + (s.mode ? ' ' + s.mode : '');
-    if (s.stopBtn) s.stopBtn.setAttribute('aria-label', 'Stop audio session ' + s.label);
+    if (s.stopBtn) s.stopBtn.setAttribute('aria-label', 'Stop audio session ' + (s.fullLabel || s.label));
 }
 
 function setSessionState(s, text) { s.state = text; updateSessionRow(s); }
@@ -1225,6 +1223,7 @@ function addSessionRow(s) {
     const row = el('div', 'session');
     const top = el('div', 'session-top');
     const label = el('span', 'session-label', s.label);
+    label.title = s.fullLabel || s.label;
     const stateEl = el('span', 'session-state');
     const modeEl = el('span', 'mode-badge');
     const stopBtn = el('button', 'ghost-btn session-stop', 'Stop');
@@ -1351,16 +1350,16 @@ async function showAudioMode(s) {
     }
 }
 
-async function listenSelected() {
-    const machine = selectedMachine();
-    const source = selectedAudioSource(machine);
-    if (!machine || !machine.online || !source) return;
+async function listenSource(machine, source) {
+    if (!machine || !machine.online || !source || !wsOpen()) return;
     const id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 's' + Date.now();
+    const fullLabel = machineLabel(machine) + ' - ' + source.name + ' (' + source.kind + ')';
     const s = {
         id,
         machineId: machine.machine_id,
         sourceId: source.id,
-        label: machineLabel(machine) + ' - ' + source.name + ' (' + source.kind + ')',
+        label: shortName(machine) + ' - ' + source.name,
+        fullLabel,
         pc: null,
         pendingIce: [],
         statsTimer: null,
@@ -1479,7 +1478,6 @@ els.messageInput.addEventListener('keydown', function (event) {
         autoGrow();
     }
 });
-els.audioListen.addEventListener('click', listenSelected);
 els.audioStopAll.addEventListener('click', () => stopAllAudio(true));
 window.addEventListener('beforeunload', () => stopAllAudio(true));
 
