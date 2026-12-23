@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -203,6 +204,9 @@ func main() {
 	}()
 
 	http.HandleFunc("/ws", wsHandler)
+
+	iceCfg := loadICEConfig(os.Getenv)
+	http.HandleFunc("/v1/turn-credentials", iceCfg.handler(time.Now))
 
 	http.HandleFunc("/chat", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
