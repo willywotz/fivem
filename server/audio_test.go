@@ -383,3 +383,20 @@ func TestAudioHelperReplaceStopsOldSessions(t *testing.T) {
 		t.Fatalf("err = %+v", errSig)
 	}
 }
+
+func TestAudioMachineIdentity(t *testing.T) {
+	hub := newTestHub(t)
+	browserC, browserS := wsPair(t)
+	_, helperS := wsPair(t)
+	hub.addBrowser(browserS)
+
+	hub.Handle(helperS, Signal{Action: "audio_register", MachineID: "m1", Hostname: "HOST", Username: "alice"})
+	hub.Handle(browserS, Signal{Action: "audio_list"})
+	got := readSignal(t, browserC)
+	if got.Action != "audio_machines" || len(got.Machines) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	if got.Machines[0].Hostname != "HOST" || got.Machines[0].Username != "alice" {
+		t.Fatalf("machine = %+v", got.Machines[0])
+	}
+}

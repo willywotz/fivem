@@ -15,6 +15,8 @@ type Source struct {
 
 type MachineAudio struct {
 	MachineID string   `json:"machine_id"`
+	Hostname  string   `json:"hostname,omitempty"`
+	Username  string   `json:"username,omitempty"`
 	Online    bool     `json:"online"`
 	Sources   []Source `json:"sources"`
 }
@@ -22,6 +24,8 @@ type MachineAudio struct {
 type Signal struct {
 	Action    string          `json:"action"`
 	MachineID string          `json:"machine_id,omitempty"`
+	Hostname  string          `json:"hostname,omitempty"`
+	Username  string          `json:"username,omitempty"`
 	SourceID  string          `json:"source_id,omitempty"`
 	SessionID string          `json:"session_id,omitempty"`
 	SDP       string          `json:"sdp,omitempty"`

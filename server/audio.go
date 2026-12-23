@@ -17,6 +17,8 @@ type Source struct {
 
 type MachineAudio struct {
 	MachineID string   `json:"machine_id"`
+	Hostname  string   `json:"hostname,omitempty"`
+	Username  string   `json:"username,omitempty"`
 	Online    bool     `json:"online"`
 	Sources   []Source `json:"sources"`
 }
@@ -24,6 +26,8 @@ type MachineAudio struct {
 type Signal struct {
 	Action    string          `json:"action"`
 	MachineID string          `json:"machine_id,omitempty"`
+	Hostname  string          `json:"hostname,omitempty"`
+	Username  string          `json:"username,omitempty"`
 	SourceID  string          `json:"source_id,omitempty"`
 	SessionID string          `json:"session_id,omitempty"`
 	SDP       string          `json:"sdp,omitempty"`
@@ -46,6 +50,8 @@ type audioHub struct {
 	helpers      map[string]*wsConn
 	helperByConn map[*wsConn]string
 	sources      map[string][]Source
+	hostnames    map[string]string
+	usernames    map[string]string
 	sessions     map[string]*audioSession
 	browsers     map[*wsConn]bool
 }
@@ -55,6 +61,8 @@ func newAudioHub() *audioHub {
 		helpers:      make(map[string]*wsConn),
 		helperByConn: make(map[*wsConn]string),
 		sources:      make(map[string][]Source),
+		hostnames:    make(map[string]string),
+		usernames:    make(map[string]string),
 		sessions:     make(map[string]*audioSession),
 		browsers:     make(map[*wsConn]bool),
 	}
@@ -123,13 +131,21 @@ func (h *audioHub) Handle(c *wsConn, s Signal) bool {
 			}
 			h.helpers[s.MachineID] = c
 			h.helperByConn[c] = s.MachineID
+			h.hostnames[s.MachineID] = s.Hostname
+			h.usernames[s.MachineID] = s.Username
 		}
 	case "audio_sources":
 		if s.MachineID != "" && h.helpers[s.MachineID] == c {
 			srcs := append([]Source{}, s.Sources...)
 			h.sources[s.MachineID] = srcs
 			for b := range h.browsers {
-				outs = append(outs, outgoing{b, Signal{Action: "audio_sources", MachineID: s.MachineID, Sources: srcs}})
+				outs = append(outs, outgoing{b, Signal{
+					Action:    "audio_sources",
+					MachineID: s.MachineID,
+					Hostname:  h.hostnames[s.MachineID],
+					Username:  h.usernames[s.MachineID],
+					Sources:   srcs,
+				}})
 			}
 		}
 	case "audio_list":
@@ -212,7 +228,13 @@ func (h *audioHub) machinesLocked() []MachineAudio {
 	list := make([]MachineAudio, 0, len(order))
 	for _, id := range order {
 		srcs := append([]Source{}, h.sources[id]...)
-		list = append(list, MachineAudio{MachineID: id, Online: h.helpers[id] != nil, Sources: srcs})
+		list = append(list, MachineAudio{
+			MachineID: id,
+			Hostname:  h.hostnames[id],
+			Username:  h.usernames[id],
+			Online:    h.helpers[id] != nil,
+			Sources:   srcs,
+		})
 	}
 	return list
 }

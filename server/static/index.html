@@ -37,7 +37,15 @@
             gap: 8px;
             margin-bottom: 10px;
         }
-        .audio-panel audio { width: 100%; }
+        .audio-sessions {
+            max-width: 800px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin-bottom: 10px;
+        }
+        .audio-session { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+        .audio-session audio { flex: 1 1 100%; width: 100%; }
     </style>
 </head>
 <body>
@@ -48,11 +56,9 @@
         <select id="audioMachine"></select>
         <select id="audioSource"></select>
         <button id="audioListen" onclick="listenSelected()">Listen</button>
-        <button id="audioStop" onclick="stopAudio()">Stop</button>
-        <span id="audioState">Stopped</span>
-        <span id="audioMode"></span>
-        <audio id="audioPlayer" controls autoplay></audio>
+        <button id="audioStop" onclick="stopAllAudio()">Stop All</button>
     </div>
+    <div id="audioSessions" class="audio-sessions"></div>
     <div style="max-width: 800px;display: flex;justify-content: space-between;gap: 16px;">
         <input type="text" id="messageInput" placeholder="Type a message...">
         <button onclick="sendMessage()">Send</button>
@@ -180,7 +186,7 @@
 
             ws.onclose = function(event) {
                 wsAlive = false; // Clear alive flag
-                stopAudio(false);
+                stopAllAudio(false);
 
                 let reason = event.reason || 'No reason provided';
                 let message = `Disconnected from WebSocket: Code ${event.code}, Reason: ${reason}`;
@@ -285,17 +291,12 @@
 
         const audio = {
             machines: [],
-            pc: null,
-            sessionId: null,
-            pendingIce: [],
-            statsTimer: null,
+            sessions: [],
         };
         const audioMachine = document.getElementById('audioMachine');
         const audioSource = document.getElementById('audioSource');
         const audioListen = document.getElementById('audioListen');
-        const audioState = document.getElementById('audioState');
-        const audioMode = document.getElementById('audioMode');
-        const audioPlayer = document.getElementById('audioPlayer');
+        const audioSessions = document.getElementById('audioSessions');
 
         function wsSendAudio(obj) {
             if (ws && ws.readyState === WebSocket.OPEN) {
@@ -303,8 +304,10 @@
             }
         }
 
-        function setAudioState(text) { audioState.textContent = text; }
-        function setAudioMode(text) { audioMode.textContent = text; }
+        function machineLabel(m) {
+            const who = [m.username, m.hostname].filter(Boolean).join('@');
+            return who ? `${who} (${m.machine_id})` : m.machine_id;
+        }
 
         function selectedMachine() {
             return audio.machines.find(m => m.machine_id === audioMachine.value);
@@ -333,7 +336,7 @@
             for (const m of audio.machines) {
                 const opt = document.createElement('option');
                 opt.value = m.machine_id;
-                opt.textContent = m.machine_id + (m.online ? '' : ' (offline)');
+                opt.textContent = machineLabel(m) + (m.online ? '' : ' (offline)');
                 audioMachine.appendChild(opt);
             }
             if (audio.machines.some(m => m.machine_id === prev)) {
@@ -350,10 +353,82 @@
         function upsertMachine(machine) {
             const i = audio.machines.findIndex(m => m.machine_id === machine.machine_id);
             if (i >= 0) {
-                audio.machines[i] = machine;
+                const prev = audio.machines[i];
+                audio.machines[i] = {
+                    ...prev,
+                    ...machine,
+                    hostname: machine.hostname || prev.hostname || '',
+                    username: machine.username || prev.username || '',
+                };
             } else {
                 audio.machines.push(machine);
             }
+        }
+
+        function findSession(id) {
+            return audio.sessions.find(s => s.id === id);
+        }
+
+        function updateSessionRow(s) {
+            if (!s.stateEl) return;
+            s.stateEl.textContent = s.state;
+            s.modeEl.textContent = s.mode;
+        }
+
+        function setSessionState(s, text) { s.state = text; updateSessionRow(s); }
+        function setSessionMode(s, text) { s.mode = text; updateSessionRow(s); }
+
+        function addSessionRow(s) {
+            const row = document.createElement('div');
+            row.className = 'audio-session';
+            const label = document.createElement('span');
+            label.textContent = s.label;
+            const stateEl = document.createElement('span');
+            const modeEl = document.createElement('span');
+            const stopBtn = document.createElement('button');
+            stopBtn.textContent = 'Stop';
+            stopBtn.onclick = () => stopSession(s.id, true);
+            const audioEl = document.createElement('audio');
+            audioEl.controls = true;
+            audioEl.autoplay = true;
+            row.append(label, stateEl, modeEl, stopBtn, audioEl);
+            audioSessions.appendChild(row);
+            s.row = row;
+            s.stateEl = stateEl;
+            s.modeEl = modeEl;
+            s.audioEl = audioEl;
+            updateSessionRow(s);
+        }
+
+        function endSession(s, stateText, sendStop = true) {
+            if (sendStop) wsSendAudio({ action: 'audio_stop', session_id: s.id });
+            if (s.statsTimer) {
+                clearInterval(s.statsTimer);
+                s.statsTimer = null;
+            }
+            if (s.pc) {
+                const pc = s.pc;
+                s.pc = null;
+                try { pc.close(); } catch (e) { console.error(e); }
+            }
+            if (s.audioEl) s.audioEl.srcObject = null;
+            s.pendingIce = [];
+            setSessionState(s, stateText);
+            setSessionMode(s, '');
+        }
+
+        function stopSession(id, sendStop = true) {
+            const i = audio.sessions.findIndex(s => s.id === id);
+            if (i < 0) return;
+            const s = audio.sessions[i];
+            audio.sessions.splice(i, 1);
+            if (sendStop) wsSendAudio({ action: 'audio_stop', session_id: id });
+            if (s.pc || s.audioEl) endSession(s, s.state, false);
+            if (s.row) s.row.remove();
+        }
+
+        function stopAllAudio(sendStop = true) {
+            for (const s of [...audio.sessions]) stopSession(s.id, sendStop);
         }
 
         function handleAudioMessage(data) {
@@ -366,43 +441,46 @@
                 upsertMachine({ machine_id: data.machine_id, online: true, sources: data.sources || [] });
                 renderMachines();
                 break;
-            case 'audio_answer':
-                if (audio.pc && data.session_id === audio.sessionId) {
-                    const pc = audio.pc;
-                    pc.setRemoteDescription({ type: 'answer', sdp: data.sdp })
-                        .then(async () => {
-                            const queued = audio.pendingIce;
-                            audio.pendingIce = [];
-                            for (const c of queued) {
-                                try { await pc.addIceCandidate(c); } catch (e) { console.error(e); }
-                            }
-                        })
-                        .catch(e => { console.error('setRemoteDescription failed', e); stopAudio(true); setAudioState('Error'); });
-                }
+            case 'audio_answer': {
+                const s = findSession(data.session_id);
+                if (!s || !s.pc) break;
+                const pc = s.pc;
+                pc.setRemoteDescription({ type: 'answer', sdp: data.sdp })
+                    .then(async () => {
+                        const queued = s.pendingIce;
+                        s.pendingIce = [];
+                        for (const c of queued) {
+                            try { await pc.addIceCandidate(c); } catch (e) { console.error(e); }
+                        }
+                    })
+                    .catch(e => { console.error('setRemoteDescription failed', e); endSession(s, 'Error'); });
                 break;
-            case 'audio_ice':
-                if (audio.pc && data.session_id === audio.sessionId) {
-                    if (audio.pc.remoteDescription) {
-                        audio.pc.addIceCandidate(data.candidate).catch(e => console.error(e));
-                    } else {
-                        audio.pendingIce.push(data.candidate);
-                    }
-                }
-                break;
-            case 'audio_error':
-                if (!audio.sessionId || data.session_id === audio.sessionId) {
-                    stopAudio(false);
-                    setAudioState(data.message || 'Error');
+            }
+            case 'audio_ice': {
+                const s = findSession(data.session_id);
+                if (!s || !s.pc) break;
+                if (s.pc.remoteDescription) {
+                    s.pc.addIceCandidate(data.candidate).catch(e => console.error(e));
+                } else {
+                    s.pendingIce.push(data.candidate);
                 }
                 break;
             }
+            case 'audio_error': {
+                const s = findSession(data.session_id);
+                if (!s) break;
+                endSession(s, data.message || 'Error');
+                break;
+            }
+            }
         }
 
-        async function showAudioMode() {
-            const pc = audio.pc;
+        async function showAudioMode(s) {
+            const pc = s.pc;
             if (!pc) return;
             try {
                 const stats = await pc.getStats();
+                if (s.pc !== pc) return;
                 const cands = new Map();
                 let pair = null;
                 stats.forEach(r => {
@@ -419,40 +497,34 @@
                 const local = cands.get(pair.localCandidateId);
                 const remote = cands.get(pair.remoteCandidateId);
                 const relay = (local && local.candidateType === 'relay') || (remote && remote.candidateType === 'relay');
-                setAudioMode(relay ? 'relay' : 'direct');
+                setSessionMode(s, relay ? 'relay' : 'direct');
             } catch (e) {
                 console.error('getStats failed', e);
             }
-        }
-
-        function stopAudio(sendStop = true) {
-            if (sendStop && audio.sessionId) {
-                wsSendAudio({ action: 'audio_stop', session_id: audio.sessionId });
-            }
-            if (audio.statsTimer) {
-                clearInterval(audio.statsTimer);
-                audio.statsTimer = null;
-            }
-            if (audio.pc) {
-                try { audio.pc.close(); } catch (e) { console.error(e); }
-            }
-            audio.pc = null;
-            audioPlayer.srcObject = null;
-            audio.sessionId = null;
-            audio.pendingIce = [];
-            setAudioState('Stopped');
-            setAudioMode('');
         }
 
         async function listenSelected() {
             const machine = selectedMachine();
             const source = machine && (machine.sources || []).find(s => s.id === audioSource.value);
             if (!machine || !machine.online || !source) return;
-            stopAudio(true);
             const id = crypto.randomUUID();
-            audio.sessionId = id;
-            setAudioState('Connecting...');
-            setAudioMode('');
+            const s = {
+                id,
+                machineId: machine.machine_id,
+                sourceId: source.id,
+                label: machineLabel(machine) + ' - ' + source.name + ' (' + source.kind + ')',
+                pc: null,
+                pendingIce: [],
+                statsTimer: null,
+                state: 'Connecting...',
+                mode: '',
+                row: null,
+                stateEl: null,
+                modeEl: null,
+                audioEl: null,
+            };
+            audio.sessions.push(s);
+            addSessionRow(s);
 
             let iceServers = [];
             try {
@@ -464,48 +536,46 @@
             } catch (e) {
                 console.warn('TURN credentials unavailable, using direct mode', e);
             }
-            if (audio.sessionId !== id) return;
+            if (findSession(id) !== s) return;
 
             const pc = new RTCPeerConnection({ iceServers });
-            audio.pc = pc;
+            s.pc = pc;
             pc.addTransceiver('audio', { direction: 'recvonly' });
             pc.onicecandidate = e => {
-                if (!e.candidate || audio.sessionId !== id) return;
+                if (!e.candidate || s.pc !== pc) return;
                 wsSendAudio({ action: 'audio_ice', session_id: id, candidate: e.candidate.toJSON() });
             };
             pc.ontrack = e => {
-                if (audio.sessionId !== id) return;
-                audioPlayer.srcObject = e.streams[0] || new MediaStream([e.track]);
-                audioPlayer.play().catch(e => console.warn('audio play failed', e));
+                if (s.pc !== pc) return;
+                s.audioEl.srcObject = e.streams[0] || new MediaStream([e.track]);
+                s.audioEl.play().catch(e => console.warn('audio play failed', e));
             };
             pc.onconnectionstatechange = () => {
-                if (audio.pc !== pc) return;
+                if (s.pc !== pc) return;
                 const st = pc.connectionState;
                 if (st === 'connected') {
-                    setAudioState('Connected');
-                    showAudioMode();
-                    if (audio.statsTimer) clearInterval(audio.statsTimer);
-                    audio.statsTimer = setInterval(() => {
-                        if (audio.pc === pc && pc.connectionState === 'connected') showAudioMode();
+                    setSessionState(s, 'Connected');
+                    showAudioMode(s);
+                    if (s.statsTimer) clearInterval(s.statsTimer);
+                    s.statsTimer = setInterval(() => {
+                        if (s.pc === pc && pc.connectionState === 'connected') showAudioMode(s);
                     }, 2000);
                 } else if (st === 'failed') {
-                    setAudioState('Failed');
-                    stopAudio(true);
-                    setAudioState('Failed');
+                    endSession(s, 'Failed');
                 } else if (st === 'disconnected') {
-                    if (audio.statsTimer) { clearInterval(audio.statsTimer); audio.statsTimer = null; }
-                    setAudioState('Disconnected');
+                    if (s.statsTimer) { clearInterval(s.statsTimer); s.statsTimer = null; }
+                    setSessionState(s, 'Disconnected');
                 } else if (st === 'connecting') {
-                    setAudioState('Connecting...');
+                    setSessionState(s, 'Connecting...');
                 } else if (st === 'closed') {
-                    if (audio.statsTimer) { clearInterval(audio.statsTimer); audio.statsTimer = null; }
-                    setAudioState('Stopped');
+                    if (s.statsTimer) { clearInterval(s.statsTimer); s.statsTimer = null; }
+                    setSessionState(s, 'Stopped');
                 }
             };
             try {
                 const offer = await pc.createOffer();
                 await pc.setLocalDescription(offer);
-                if (audio.pc !== pc || audio.sessionId !== id) return;
+                if (s.pc !== pc) return;
                 wsSendAudio({
                     action: 'audio_offer',
                     machine_id: machine.machine_id,
@@ -515,13 +585,12 @@
                 });
             } catch (e) {
                 console.error('createOffer failed', e);
-                stopAudio(true);
-                setAudioState('Error');
+                endSession(s, 'Error');
             }
         }
 
         audioMachine.addEventListener('change', renderSources);
-        window.addEventListener('beforeunload', () => stopAudio(true));
+        window.addEventListener('beforeunload', () => stopAllAudio(true));
 
         function closeConnection(code = 1000, reason = "Client initiated close") {
             if (ws && ws.readyState === WebSocket.OPEN) {

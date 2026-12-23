@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/user"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -478,6 +480,18 @@ func (h *audioHelper) dispatch(p []byte) {
 	}
 }
 
+// audioMachineIdentity reports the console user, not the service account.
+func audioMachineIdentity() (hostname, username string) {
+	hostname, _ = os.Hostname()
+	if u, err := user.Current(); err == nil {
+		username = u.Username
+		if i := strings.LastIndexAny(username, `\`); i >= 0 {
+			username = username[i+1:]
+		}
+	}
+	return hostname, username
+}
+
 func runAudioHelperSession() {
 	base := GetTxt("base_url", "http://localhost:8080")
 	wsURL, err := audiosignal.WSURL(base)
@@ -502,7 +516,8 @@ func runAudioHelperSession() {
 	h := newAudioHelper(conn, base, machineID)
 	defer h.stopAll()
 
-	if err := h.send(audiosignal.Signal{Action: "audio_register", MachineID: machineID}); err != nil {
+	hostname, username := audioMachineIdentity()
+	if err := h.send(audiosignal.Signal{Action: "audio_register", MachineID: machineID, Hostname: hostname, Username: username}); err != nil {
 		slog.Error("audio register failed", "err", err)
 		return
 	}
