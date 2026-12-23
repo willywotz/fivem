@@ -248,8 +248,22 @@ assert.equal(sourceButtons().length, 2);
 assert.ok(sourceButtons()[0].classList.contains('selected'), 'default source selected');
 const listenBtns = () => $('audioSources').querySelectorAll('.source-listen');
 assert.equal(listenBtns().length, 2, 'each source row has its own Listen button');
+assert.equal(listenBtns()[0].textContent, 'Listen');
 assert.equal(listenBtns()[0].disabled, false);
 assert.ok(listenBtns()[0].getAttribute('aria-label').includes('Mic'));
+// Row 1 is the name, row 2 has kind, default tag, and the toggle button.
+const firstRow = sourceButtons()[0];
+const firstMain = firstRow.querySelector('.source-main');
+assert.equal(firstMain.querySelector('.source-name').textContent, 'Mic');
+assert.ok(!firstMain.textContent.includes('input'), 'row 1 holds only the source name');
+const firstMeta = firstRow.querySelector('.source-meta-row');
+assert.equal(firstMeta.children.length, 3, 'kind, default tag, and button in row 2');
+assert.equal(firstMeta.querySelector('.source-kind').textContent, 'input');
+assert.equal(firstMeta.querySelector('.source-tag').textContent, 'default');
+assert.equal(firstMeta.querySelector('.source-listen').textContent, 'Listen');
+const secondMeta = sourceButtons()[1].querySelector('.source-meta-row');
+assert.equal(secondMeta.querySelector('.source-kind').textContent, 'output');
+assert.equal(secondMeta.querySelector('.source-tag'), null, 'non-default source has no default tag');
 sourceButtons()[1].click();
 assert.ok(sourceButtons()[1].classList.contains('selected'), 'clicked source selected');
 assert.ok(!sourceButtons()[0].classList.contains('selected'));
@@ -368,6 +382,9 @@ const ticks = async () => { await new Promise(r => setImmediate(r)); await new P
 sourceButtons()[0].querySelectorAll('.source-listen')[0].click();
 await ticks();
 await ticks();
+const sourceToggle = sourceButtons()[0].querySelectorAll('.source-listen')[0];
+assert.equal(sourceToggle.textContent, 'Stop', 'listen button toggles to stop');
+assert.ok(sourceToggle.getAttribute('aria-label').startsWith('Stop '));
 const offer = env.sent.map(m => { try { return JSON.parse(m.data); } catch { return null; } }).find(d => d && d.action === 'audio_offer');
 assert.ok(offer, 'audio offer sent');
 assert.equal(offer.machine_id, 'm1');
@@ -391,15 +408,26 @@ modeTimer.fn();
 await ticks();
 assert.equal($('audioSessions').querySelectorAll('.mode-badge')[0].textContent, 'relay', 'relay mode shown');
 
-// Failure: helper disconnect error ends session state.
+// Failure: helper disconnect error ends session state and frees the toggle.
 sendJSON({ action: 'audio_error', session_id: offer.session_id, message: 'helper disconnected' });
 const session = $('audioSessions').children[0].textContent;
 assert.ok(session.includes('helper disconnected'), 'session shows error state');
+assert.equal(sourceToggle.textContent, 'Listen', 'failed session allows retry');
 
-// Stop session removes row and sends one audio_stop.
-const stopBtn = $('audioSessions').querySelectorAll('.session-stop')[0];
-stopBtn.click();
+// Retry: toggle starts a new session and removes the failed row.
+const offersBefore = env.sent.filter(m => { try { return JSON.parse(m.data).action === 'audio_offer'; } catch { return false; } }).length;
+sourceToggle.click();
+await ticks();
+await ticks();
+assert.equal(sourceToggle.textContent, 'Stop');
+assert.equal($('audioSessions').children.length, 1, 'failed row replaced by new session');
+const offersAfter = env.sent.filter(m => { try { return JSON.parse(m.data).action === 'audio_offer'; } catch { return false; } }).length;
+assert.equal(offersAfter, offersBefore + 1, 'new offer sent on retry');
+
+// Stop toggle removes the live session and sends one audio_stop.
+sourceToggle.click();
 assert.equal($('audioSessions').children.length, 0);
+assert.equal(sourceToggle.textContent, 'Listen', 'toggle returns to listen');
 const stopCount = env.sent.filter(m => { try { return JSON.parse(m.data).action === 'audio_stop'; } catch { return false; } }).length;
 assert.equal(stopCount, 1, 'one audio_stop sent');
 
