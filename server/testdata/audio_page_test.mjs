@@ -148,6 +148,8 @@ function makeEnv() {
 const html = fs.readFileSync(new URL('../static/audio.html', import.meta.url), 'utf8');
 assert.ok(html.includes('href="/chat"'), 'link to global chat page');
 assert.ok(html.includes('2 Global audio source'), 'page 2 nav label');
+assert.ok(html.includes('href="/wall"'), 'link to thumbnail wall page');
+assert.ok(html.includes('3 Thumbnail wall'), 'page 3 nav label');
 assert.ok(!html.includes('max-height: 240px'), 'source list has no overflow scrollbar');
 assert.ok(html.indexOf('id="audioList"') < html.indexOf('id="stopAll"'), 'stop all follows the source list');
 

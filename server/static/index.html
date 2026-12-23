@@ -198,6 +198,14 @@ button { cursor: pointer; }
 .shot-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--text-muted); }
 .shot-head svg { color: var(--accent); flex: 0 0 auto; }
 .shot-head strong { color: var(--text); font-weight: 600; }
+.shot-views { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.shot-view-btn {
+    padding: 2px 8px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--panel); color: var(--text-muted);
+    font-size: 12px; font-weight: 600;
+}
+.shot-view-btn:hover { color: var(--text); border-color: var(--border-strong); }
+.shot-view-btn.active { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 .shots { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 .shot { margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .shot a { display: block; border-radius: var(--radius-sm); }
@@ -226,6 +234,11 @@ button { cursor: pointer; }
 .btn-primary:hover:not(:disabled) { background: #7DD3FC; border-color: #7DD3FC; }
 .btn-primary:disabled { background: var(--card); border-color: var(--border); color: var(--text-muted); cursor: not-allowed; }
 .hint { font-size: 12px; color: var(--text-muted); }
+.lowbw-toggle {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 13px; color: var(--text-muted); cursor: pointer; user-select: none;
+}
+.lowbw-toggle input { accent-color: var(--accent); }
 .shell-box { display: flex; align-items: center; gap: 8px; flex: 1 1 320px; min-width: 0; }
 .shell-input {
     flex: 1 1 auto; min-width: 0; min-height: 44px; padding: 0 12px;
@@ -333,6 +346,44 @@ button { cursor: pointer; }
 }
 .session-empty { margin: 0; font-size: 13px; color: var(--text-muted); }
 .session-empty[hidden] { display: none; }
+.tool-section {
+    display: flex; flex-direction: column; gap: 8px;
+    padding-top: 12px; border-top: 1px solid var(--border);
+}
+.tool-section h3 { margin: 0; font-size: 14px; font-weight: 700; }
+.tool-section .hint { margin: 0; overflow-wrap: anywhere; }
+.tool-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.tool-row select { flex: 1 1 130px; min-height: 36px; }
+.tool-section .cmd-btn { min-height: 36px; padding: 0 10px; font-size: 13px; }
+.tool-section .shell-input { min-height: 36px; font-size: 13px; }
+.tool-section input[type="file"] { font-size: 12px; color: var(--text-muted); max-width: 100%; }
+.term-output {
+    margin: 0; padding: 8px 10px; border-radius: var(--radius-sm);
+    background: var(--bg-deep); border: 1px solid var(--border);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px; line-height: 1.4; color: var(--text);
+    min-height: 80px; max-height: 220px; overflow: auto;
+    white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.term-input-row { display: flex; gap: 6px; align-items: center; }
+.ops-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+.ops-list:empty { display: none; }
+.ops-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 8px; border-radius: var(--radius-sm);
+    background: var(--card); border: 1px solid var(--border);
+}
+.ops-info { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.ops-name { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ops-meta { font-size: 11px; color: var(--text-muted); overflow-wrap: anywhere; }
+.ops-actions { display: flex; flex-wrap: wrap; gap: 4px; flex: 0 0 auto; }
+.ops-btn {
+    padding: 3px 7px; border-radius: 6px;
+    border: 1px solid var(--border-strong); background: var(--panel); color: var(--text);
+    font-size: 11px; font-weight: 600;
+}
+.ops-btn:hover:not(:disabled) { background: var(--muted); }
+.ops-btn:disabled { color: var(--text-muted); cursor: not-allowed; }
 
 @media (max-width: 1024px) {
     .app { grid-template-columns: 1fr; height: auto; min-height: 100dvh; }
@@ -365,6 +416,7 @@ button { cursor: pointer; }
         <nav class="page-nav" aria-label="Pages">
             <a class="page-link active" href="/chat" aria-current="page">1 Global chat</a>
             <a class="page-link" href="/audio">2 Global audio source</a>
+            <a class="page-link" href="/wall">3 Thumbnail wall</a>
         </nav>
         <div class="conn-row">
             <span id="connectionStatus" class="badge disconnected" role="status" aria-live="polite">Disconnected</span>
@@ -401,6 +453,7 @@ button { cursor: pointer; }
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
                 Take screenshot
             </button>
+            <label class="lowbw-toggle"><input id="lowBandwidth" type="checkbox"> Low bandwidth</label>
             <div class="shell-box">
                 <label class="sr-only" for="shellInput">Shell command</label>
                 <input id="shellInput" class="shell-input" type="text" maxlength="2048" placeholder="Shell command" autocomplete="off" disabled>
@@ -430,6 +483,42 @@ button { cursor: pointer; }
         <p id="audioSourceEmpty" class="session-empty">No audio sources for this machine.</p>
         <button id="audioStopAll" class="ghost-btn source-stop-all" type="button" hidden disabled>Stop all</button>
         <div id="audioDetached" class="audio-detached" hidden></div>
+
+        <section class="tool-section" aria-label="File transfer">
+            <h3>File transfer</h3>
+            <input id="fileInput" type="file">
+            <input id="filePathInput" class="shell-input" type="text" maxlength="1024" placeholder="Destination path (empty = Public Downloads)">
+            <button id="fileSendBtn" class="cmd-btn" type="button" disabled>Send file</button>
+            <p id="fileStatus" class="hint"></p>
+        </section>
+
+        <section class="tool-section" aria-label="Terminal">
+            <h3>Terminal</h3>
+            <div class="tool-row">
+                <select id="termShell" aria-label="Terminal shell">
+                    <option value="cmd" selected>Command Prompt</option>
+                    <option value="powershell">PowerShell</option>
+                </select>
+                <button id="termOpenBtn" class="cmd-btn" type="button" disabled>Start session</button>
+                <button id="termCloseBtn" class="cmd-btn" type="button" disabled>End</button>
+            </div>
+            <pre id="termOutput" class="term-output" aria-live="polite"></pre>
+            <div class="term-input-row">
+                <input id="termInput" class="shell-input" type="text" maxlength="2048" placeholder="Terminal input" autocomplete="off" disabled>
+                <button id="termSendBtn" class="cmd-btn" type="button" disabled>Send</button>
+            </div>
+        </section>
+
+        <section class="tool-section" aria-label="Processes and services">
+            <h3>Processes &amp; services</h3>
+            <div class="tool-row">
+                <button id="taskRefreshBtn" class="cmd-btn" type="button" disabled>Refresh processes</button>
+                <button id="serviceRefreshBtn" class="cmd-btn" type="button" disabled>Refresh services</button>
+            </div>
+            <p id="opsStatus" class="hint"></p>
+            <div id="taskList" class="ops-list" role="list"></div>
+            <div id="serviceList" class="ops-list" role="list"></div>
+        </section>
     </aside>
 </div>
 
@@ -443,6 +532,8 @@ const SHOT_P2P_TIMEOUT_MS = 3000;
 const AUDIO_DIRECT_TIMEOUT_MS = 4000;
 const MAX_SHOT_FRAME_BYTES = 32 * 1024 * 1024;
 const MAX_SHOT_HEADER_BYTES = 8192;
+const FILE_CHUNK_BYTES = 32 * 1024;
+const MAX_TERM_CHARS = 200000;
 
 const els = {
     status: document.getElementById('connectionStatus'),
@@ -458,6 +549,7 @@ const els = {
     conversation: document.getElementById('conversation'),
     messages: document.getElementById('messages'),
     screenshotBtn: document.getElementById('screenshotBtn'),
+    lowBandwidth: document.getElementById('lowBandwidth'),
     shellInput: document.getElementById('shellInput'),
     shellBtn: document.getElementById('shellBtn'),
     commandHint: document.getElementById('commandHint'),
@@ -468,6 +560,21 @@ const els = {
     audioSourceEmpty: document.getElementById('audioSourceEmpty'),
     audioStopAll: document.getElementById('audioStopAll'),
     audioDetached: document.getElementById('audioDetached'),
+    fileInput: document.getElementById('fileInput'),
+    filePathInput: document.getElementById('filePathInput'),
+    fileSendBtn: document.getElementById('fileSendBtn'),
+    fileStatus: document.getElementById('fileStatus'),
+    termShell: document.getElementById('termShell'),
+    termOpenBtn: document.getElementById('termOpenBtn'),
+    termCloseBtn: document.getElementById('termCloseBtn'),
+    termOutput: document.getElementById('termOutput'),
+    termInput: document.getElementById('termInput'),
+    termSendBtn: document.getElementById('termSendBtn'),
+    taskRefreshBtn: document.getElementById('taskRefreshBtn'),
+    serviceRefreshBtn: document.getElementById('serviceRefreshBtn'),
+    opsStatus: document.getElementById('opsStatus'),
+    taskList: document.getElementById('taskList'),
+    serviceList: document.getElementById('serviceList'),
 };
 
 function loadJSON(key, fallback) {
@@ -490,6 +597,7 @@ const state = {
     machinesLoaded: false,
     registered: new Map(),
     selectedId: window.localStorage.getItem(LS_SELECTED) || '',
+    queryMachine: new URLSearchParams(window.location.search).get('machine') || '',
     statusInfo: new Map(),
     rows: [],
     history: (loadJSON(LS_HISTORY, []) || []).filter(x => typeof x === 'string'),
@@ -504,6 +612,9 @@ const state = {
     sessions: [],
     audioUpgrades: new Map(),
     shotAttempts: new Map(),
+    transfers: new Map(),
+    term: { id: '', machineId: '', open: false },
+    pendingOps: new Map(),
     statusLoading: false,
 };
 
@@ -686,10 +797,40 @@ function renderScreenshotRow(row) {
     if (row.mode) head.appendChild(el('span', 'shot-mode', row.mode));
     const t = el('time', '', formatTime(row.ts));
     head.appendChild(t);
+
+    const shots = row.shots || [];
+    const displayIndices = [...new Set(shots.map(s => s.display_index).filter(i => typeof i === 'number'))].sort((a, b) => a - b);
+    const viewMode = row.viewMode === undefined ? 'both' : row.viewMode;
+    const showAll = viewMode === 'both' || viewMode === 'all' || !displayIndices.includes(viewMode);
+    if (displayIndices.length > 1) {
+        const views = el('div', 'shot-views');
+        const bothBtn = document.createElement('button');
+        bothBtn.type = 'button';
+        bothBtn.className = 'shot-view-btn' + (showAll ? ' active' : '');
+        bothBtn.textContent = 'Both';
+        bothBtn.addEventListener('click', () => {
+            row.viewMode = 'all';
+            renderMessages();
+        });
+        views.appendChild(bothBtn);
+        for (const idx of displayIndices) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'shot-view-btn' + (!showAll && viewMode === idx ? ' active' : '');
+            btn.textContent = 'Monitor ' + (idx + 1);
+            btn.addEventListener('click', () => {
+                row.viewMode = idx;
+                renderMessages();
+            });
+            views.appendChild(btn);
+        }
+        head.appendChild(views);
+    }
     card.appendChild(head);
 
     const grid = el('div', 'shots');
-    for (const shot of row.shots || []) {
+    const visibleShots = showAll ? shots : shots.filter(s => s.display_index === viewMode);
+    for (const shot of visibleShots) {
         const fig = el('figure', 'shot');
         if (shot.url) {
             const a = document.createElement('a');
@@ -828,6 +969,15 @@ function renderHeader() {
 
 function syncSelection() {
     const list = machineList();
+    if (state.queryMachine && list.some(m => m.machine_id === state.queryMachine)) {
+        const target = state.queryMachine;
+        state.queryMachine = '';
+        const changed = state.selectedId !== target;
+        if (changed && state.selectedId) state.drafts.set(state.selectedId, els.messageInput.value);
+        state.selectedId = target;
+        try { window.localStorage.setItem(LS_SELECTED, state.selectedId); } catch (e) { console.error(e); }
+        return changed;
+    }
     if (list.some(m => m.machine_id === state.selectedId)) return false;
     if (state.selectedId) state.drafts.set(state.selectedId, els.messageInput.value);
     const pick = list.find(m => m.online) || list[0];
@@ -844,9 +994,11 @@ function applyDraft() {
 }
 
 function selectMachine(id) {
+    const changed = state.selectedId !== id;
     if (state.selectedId) state.drafts.set(state.selectedId, els.messageInput.value);
     state.selectedId = id;
     try { window.localStorage.setItem(LS_SELECTED, id); } catch (e) { console.error(e); }
+    if (changed) resetToolPanels();
     applyDraft();
     renderMachines();
     renderHeader();
@@ -857,6 +1009,8 @@ function selectMachine(id) {
 }
 
 function refreshAfterMachineChange(changed) {
+    if (changed) resetToolPanels();
+    syncOfflineTermState();
     renderMachines();
     renderHeader();
     renderAudioPanel();
@@ -879,8 +1033,9 @@ function handleRegisteredMachines(machines) {
         if (m && m.machine_id) next.set(m.machine_id, m);
     }
     state.registered = next;
-    // Wait for the first audio_list answer before reconciling the saved selection.
-    if (!state.machinesLoaded) {
+    // Wait for the first audio_list answer before reconciling the saved selection,
+    // unless a deep-linked machine just registered.
+    if (!state.machinesLoaded && !(state.queryMachine && next.has(state.queryMachine))) {
         renderMachines();
         renderHeader();
         renderAudioPanel();
@@ -971,6 +1126,19 @@ function updateControls() {
     else if (!open) els.commandHint.textContent = 'Waiting for connection...';
     else els.commandHint.textContent = '';
 
+    const canUseTools = open && canUseMachine;
+    els.fileSendBtn.disabled = !canUseTools;
+    els.termShell.disabled = !canUseTools;
+    els.termOpenBtn.disabled = !canUseTools;
+    const termOpen = canUseTools && state.term.open && state.term.machineId === m.machine_id;
+    els.termCloseBtn.disabled = !termOpen;
+    els.termInput.disabled = !termOpen;
+    els.termSendBtn.disabled = !termOpen;
+    els.taskRefreshBtn.disabled = !canUseTools;
+    els.serviceRefreshBtn.disabled = !canUseTools;
+    for (const btn of els.taskList.querySelectorAll('.ops-btn')) btn.disabled = !canUseTools;
+    for (const btn of els.serviceList.querySelectorAll('.ops-btn')) btn.disabled = !canUseTools;
+
     const hasSources = !!(m && (m.sources || []).length);
     els.audioStopAll.hidden = !hasSources && state.sessions.length === 0;
     els.audioStopAll.disabled = state.sessions.length === 0;
@@ -1044,6 +1212,27 @@ function connectWebSocket() {
                 handleRegisteredMachines(data.machines || []);
                 return;
             }
+            // Handle tool results before the generic data.error branch so failures update their panels.
+            if (data.action === 'file_result') {
+                handleFileResult(data);
+                return;
+            }
+            if (data.action === 'term_output') {
+                handleTermOutput(data);
+                return;
+            }
+            if (data.action === 'term_exit') {
+                handleTermExit(data);
+                return;
+            }
+            if (data.action === 'task_result') {
+                handleTaskResult(data);
+                return;
+            }
+            if (data.action === 'service_result') {
+                handleServiceResult(data);
+                return;
+            }
             if (data.error && data.error !== '') {
                 addRow({ machine_id: data.machine_id || state.selectedId || '', kind: 'error', text: data.error });
                 return;
@@ -1114,6 +1303,7 @@ function connectWebSocket() {
         if (state.pingTimer) { clearInterval(state.pingTimer); state.pingTimer = null; }
         stopAllAudio(false);
         stopShotAttempts();
+        state.term.open = false;
         const reason = event.reason || 'No reason provided';
         addRow({ machine_id: '', kind: 'system', text: `Disconnected from WebSocket: code ${event.code}, reason: ${reason}` });
         updateStatus('Disconnected');
@@ -1181,16 +1371,21 @@ function newShotId() {
 function takeScreenshot() {
     const m = selectedMachine();
     if (!m || !m.online || !wsOpen()) return;
+    const opts = els.lowBandwidth && els.lowBandwidth.checked ? { max_side: 960, quality: 40 } : null;
     if (typeof RTCPeerConnection !== 'function') {
-        wsSendShotRelay(m.machine_id, newShotId());
+        wsSendShotRelay(m.machine_id, newShotId(), opts);
         return;
     }
-    startShotP2P(m.machine_id, newShotId());
+    startShotP2P(m.machine_id, newShotId(), '', opts);
 }
 
-function wsSendShotRelay(machineID, shotId) {
+function wsSendShotRelay(machineID, shotId, opts) {
     if (!wsOpen()) return;
-    state.ws.send('screenshot machine_id=' + machineID + ' shot_id=' + shotId);
+    let cmd = 'screenshot machine_id=' + machineID + ' shot_id=' + shotId;
+    if (opts && opts.max_side && opts.quality) {
+        cmd += ' max_side=' + opts.max_side + ' quality=' + opts.quality;
+    }
+    state.ws.send(cmd);
 }
 
 function concatBytes(a, b) {
@@ -1240,6 +1435,7 @@ function upsertShotRow(header, imageBytes, mode) {
             username: header.username || '',
             shotKey: key,
             mode: mode || 'relay',
+            viewMode: 'both',
             shots: [shot],
         });
         return;
@@ -1265,16 +1461,18 @@ function handleRelayShotFrame(buffer) {
     if (!frame) return;
     upsertShotRow(frame.header, frame.image, 'relay');
     if (!frame.header.final) return;
-    if (frame.header.shot_id) finishShotAttempt(state.shotAttempts.get(frame.header.shot_id));
-    maybeUpgradeShotToP2P(frame.header.machine_id || '', frame.header.shot_id || '');
+    const attempt = frame.header.shot_id ? state.shotAttempts.get(frame.header.shot_id) : null;
+    const opts = attempt ? attempt.opts : null;
+    if (attempt) finishShotAttempt(attempt);
+    maybeUpgradeShotToP2P(frame.header.machine_id || '', frame.header.shot_id || '', opts);
 }
 
-function maybeUpgradeShotToP2P(machineID, rowShotId) {
+function maybeUpgradeShotToP2P(machineID, rowShotId, opts) {
     if (!machineID || !rowShotId || typeof RTCPeerConnection !== 'function') return;
     const row = state.rows.find(r => r.kind === 'screenshot' && r.shotKey === machineID + '|' + rowShotId);
     if (!row || row.mode !== 'relay' || row.p2pTried) return;
     row.p2pTried = true;
-    startShotP2P(machineID, newShotId(), rowShotId);
+    startShotP2P(machineID, newShotId(), rowShotId, opts);
 }
 
 function closeShotAttemptPC(attempt) {
@@ -1303,7 +1501,7 @@ function fallbackShotToRelay(attempt) {
     if (attempt.timer) { clearTimeout(attempt.timer); attempt.timer = null; }
     closeShotAttemptPC(attempt);
     wsSend({ action: 'shot_stop', shot_id: attempt.id });
-    wsSendShotRelay(attempt.machineId, attempt.id);
+    wsSendShotRelay(attempt.machineId, attempt.id, attempt.opts);
 }
 
 function stopShotAttempts() {
@@ -1315,12 +1513,13 @@ function stopShotAttempts() {
     state.shotAttempts.clear();
 }
 
-async function startShotP2P(machineID, shotId, mergeID) {
+async function startShotP2P(machineID, shotId, mergeID, opts) {
     const attempt = {
         id: shotId,
         machineId: machineID,
         upgrade: !!mergeID,
         mergeID: mergeID || '',
+        opts: opts || null,
         pc: null,
         pendingIce: [],
         timer: null,
@@ -1403,6 +1602,8 @@ async function startShotP2P(machineID, shotId, mergeID) {
         if (state.shotAttempts.get(shotId) !== attempt) return;
         const msg = { action: 'shot_offer', machine_id: machineID, shot_id: shotId, sdp: offer.sdp };
         if (mergeID) msg.merge_id = mergeID;
+        if (opts && opts.max_side) msg.max_side = opts.max_side;
+        if (opts && opts.quality) msg.quality = opts.quality;
         wsSend(msg);
     } catch (e) {
         console.error('shot createOffer failed', e);
@@ -1475,8 +1676,291 @@ function handleScreenshot(data) {
         kind: 'screenshot',
         hostname: data.hostname || '',
         username: data.username || '',
+        viewMode: 'both',
         shots,
     });
+}
+
+/* ---------- tools: file transfer, terminal, processes & services ---------- */
+
+function bytesToBase64(bytes) {
+    let bin = '';
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+    }
+    return (window.btoa || btoa)(bin);
+}
+
+async function sendFile() {
+    const m = selectedMachine();
+    if (!m || !m.online || !wsOpen()) return;
+    const file = els.fileInput.files && els.fileInput.files[0];
+    if (!file) {
+        els.fileStatus.textContent = 'Select a file first.';
+        return;
+    }
+    const transferId = 'f' + newShotId();
+    const destPath = (els.filePathInput.value || '').trim();
+    state.transfers.set(transferId, { machineId: m.machine_id, name: file.name });
+    els.fileStatus.textContent = 'Sending ' + file.name + '...';
+    wsSend({
+        action: 'file_begin',
+        machine_id: m.machine_id,
+        transfer_id: transferId,
+        name: file.name,
+        path: destPath,
+        size: file.size,
+    });
+    try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        for (let offset = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES) {
+            if (!wsOpen()) throw new Error('connection closed');
+            const chunk = bytes.subarray(offset, Math.min(offset + FILE_CHUNK_BYTES, bytes.length));
+            wsSend({
+                action: 'file_chunk',
+                machine_id: m.machine_id,
+                transfer_id: transferId,
+                offset,
+                data: bytesToBase64(chunk),
+            });
+        }
+        if (!wsOpen()) throw new Error('connection closed');
+        wsSend({ action: 'file_end', machine_id: m.machine_id, transfer_id: transferId });
+    } catch (e) {
+        state.transfers.delete(transferId);
+        els.fileStatus.textContent = 'File error: ' + (e && e.message ? e.message : String(e));
+    }
+}
+
+function resetToolPanels() {
+    if (state.term.id && state.term.machineId !== state.selectedId) {
+        if (state.term.open) {
+            wsSend({ action: 'term_close', machine_id: state.term.machineId, session_id: state.term.id });
+        }
+        state.term = { id: '', machineId: '', open: false };
+        els.termOutput.textContent = '';
+    }
+    els.taskList.textContent = '';
+    els.serviceList.textContent = '';
+    els.opsStatus.textContent = '';
+    els.fileStatus.textContent = '';
+}
+
+function syncOfflineTermState() {
+    if (!state.term.open || !state.term.machineId) return;
+    const m = machineList().find(x => x.machine_id === state.term.machineId);
+    if (!m || !m.online) state.term.open = false;
+}
+
+function handleFileResult(data) {
+    const info = state.transfers.get(data.transfer_id);
+    state.transfers.delete(data.transfer_id);
+    const machineId = data.machine_id || (info && info.machineId) || '';
+    const ok = !!data.ok;
+    const text = ok
+        ? 'Saved ' + (data.path || (info && info.name) || '') + ' (' + (data.bytes || 0) + ' bytes)'
+        : 'File error: ' + (data.error || 'transfer failed');
+    if (!machineId || machineId === state.selectedId) {
+        els.fileStatus.textContent = text;
+    }
+    addRow({
+        machine_id: machineId,
+        kind: 'command',
+        ok,
+        text,
+        ts: data.time,
+    });
+}
+
+function appendTermOutput(chunk) {
+    let next = els.termOutput.textContent + String(chunk);
+    if (next.length > MAX_TERM_CHARS) next = next.slice(next.length - MAX_TERM_CHARS);
+    els.termOutput.textContent = next;
+    els.termOutput.scrollTop = els.termOutput.scrollHeight;
+}
+
+function openTerminal() {
+    const m = selectedMachine();
+    if (!m || !m.online || !wsOpen()) return;
+    if (state.term.open && state.term.id) {
+        wsSend({ action: 'term_close', machine_id: state.term.machineId, session_id: state.term.id });
+    }
+    const id = 't' + newShotId();
+    state.term = { id, machineId: m.machine_id, open: true };
+    els.termOutput.textContent = '';
+    wsSend({ action: 'term_open', machine_id: m.machine_id, session_id: id, shell: els.termShell.value || 'cmd' });
+    updateControls();
+}
+
+function sendTerminalInput() {
+    const m = selectedMachine();
+    if (!m || !m.online || !state.term.open || !state.term.id || state.term.machineId !== m.machine_id || !wsOpen()) return;
+    wsSend({
+        action: 'term_input',
+        machine_id: state.term.machineId,
+        session_id: state.term.id,
+        data: els.termInput.value + '\r\n',
+    });
+    els.termInput.value = '';
+}
+
+function closeTerminal() {
+    if (!state.term.open || !state.term.id) return;
+    wsSend({ action: 'term_close', machine_id: state.term.machineId, session_id: state.term.id });
+    state.term.open = false;
+    if (!els.termOutput.textContent.endsWith('[session closed]\n')) {
+        appendTermOutput('[session closed]\n');
+    }
+    updateControls();
+}
+
+function matchesTerm(data) {
+    if (!state.term.id || data.session_id !== state.term.id) return false;
+    if (data.machine_id && data.machine_id !== state.term.machineId) return false;
+    return state.term.machineId === state.selectedId;
+}
+
+function handleTermOutput(data) {
+    if (!matchesTerm(data)) return;
+    if (data.data) appendTermOutput(data.data);
+}
+
+function handleTermExit(data) {
+    if (!matchesTerm(data)) return;
+    const lines = [];
+    if (typeof data.exit_code === 'number') lines.push('[exit ' + data.exit_code + ']');
+    if (data.error) lines.push(data.error);
+    if (lines.length) appendTermOutput(lines.join('\n') + '\n');
+    state.term.open = false;
+    updateControls();
+}
+
+function refreshTasks() {
+    const m = selectedMachine();
+    if (!m || !m.online || !wsOpen()) return;
+    const requestId = 'r' + newShotId();
+    state.pendingOps.set(requestId, { machineId: m.machine_id, kind: 'list' });
+    els.opsStatus.textContent = 'Loading processes...';
+    wsSend({ action: 'task_list', machine_id: m.machine_id, request_id: requestId });
+}
+
+function killTask(machineId, pid) {
+    const m = selectedMachine();
+    if (!m || !m.online || m.machine_id !== machineId || !wsOpen()) return;
+    const requestId = 'r' + newShotId();
+    state.pendingOps.set(requestId, { machineId, kind: 'kill', pid });
+    els.opsStatus.textContent = 'Stopping PID ' + pid + '...';
+    wsSend({ action: 'task_kill', machine_id: machineId, request_id: requestId, pid });
+}
+
+function refreshServices() {
+    const m = selectedMachine();
+    if (!m || !m.online || !wsOpen()) return;
+    const requestId = 'r' + newShotId();
+    state.pendingOps.set(requestId, { machineId: m.machine_id, kind: 'service_list' });
+    els.opsStatus.textContent = 'Loading services...';
+    wsSend({ action: 'service_list', machine_id: m.machine_id, request_id: requestId });
+}
+
+function runServiceAction(machineId, name, op) {
+    const m = selectedMachine();
+    if (!m || !m.online || m.machine_id !== machineId || !wsOpen()) return;
+    const requestId = 'r' + newShotId();
+    state.pendingOps.set(requestId, { machineId, kind: 'service_action', name, op });
+    els.opsStatus.textContent = 'Service ' + name + ': ' + op + '...';
+    wsSend({ action: 'service_action', machine_id: machineId, request_id: requestId, name, op });
+}
+
+function renderTaskList(machineId, tasks) {
+    els.taskList.textContent = '';
+    const frag = document.createDocumentFragment();
+    for (const t of tasks) {
+        const row = el('div', 'ops-row task-row');
+        row.setAttribute('role', 'listitem');
+        const info = el('div', 'ops-info');
+        info.appendChild(el('span', 'ops-name', t.name || ''));
+        info.appendChild(el('span', 'ops-meta', 'PID ' + t.pid + ' · ' + (t.cpu ?? 0) + '% CPU · ' + (t.mem_mb ?? 0) + ' MB'));
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ops-btn task-kill-btn';
+        btn.textContent = 'Kill';
+        btn.addEventListener('click', () => killTask(machineId, t.pid));
+        row.append(info, btn);
+        frag.appendChild(row);
+    }
+    els.taskList.appendChild(frag);
+}
+
+function renderServiceList(machineId, services) {
+    els.serviceList.textContent = '';
+    const frag = document.createDocumentFragment();
+    for (const s of services) {
+        const row = el('div', 'ops-row service-row');
+        row.setAttribute('role', 'listitem');
+        const info = el('div', 'ops-info');
+        info.appendChild(el('span', 'ops-name', s.name || ''));
+        info.appendChild(el('span', 'ops-meta', [s.display_name, s.status].filter(Boolean).join(' · ')));
+        const actions = el('div', 'ops-actions');
+        for (const [op, label] of [['start', 'Start'], ['stop', 'Stop'], ['restart', 'Restart']]) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ops-btn service-action-btn';
+            btn.setAttribute('data-op', op);
+            btn.textContent = label;
+            btn.addEventListener('click', () => runServiceAction(machineId, s.name, op));
+            actions.appendChild(btn);
+        }
+        row.append(info, actions);
+        frag.appendChild(row);
+    }
+    els.serviceList.appendChild(frag);
+}
+
+function handleTaskResult(data) {
+    const pending = state.pendingOps.get(data.request_id);
+    if (pending) state.pendingOps.delete(data.request_id);
+    const machineId = data.machine_id || (pending && pending.machineId) || '';
+    if (!machineId || machineId !== state.selectedId) return;
+    if (pending && data.machine_id && data.machine_id !== pending.machineId) return;
+    if (!data.ok) {
+        els.opsStatus.textContent = 'Error: ' + (data.error || 'task failed');
+        return;
+    }
+    const kind = data.kind || (pending && pending.kind) || '';
+    if (kind === 'kill') {
+        els.opsStatus.textContent = 'Stopped PID ' + (pending && pending.pid ? pending.pid : '');
+        return;
+    }
+    if (Array.isArray(data.tasks)) {
+        renderTaskList(machineId, data.tasks);
+        els.opsStatus.textContent = data.tasks.length + ' processes';
+    } else if (kind === 'list') {
+        renderTaskList(machineId, []);
+        els.opsStatus.textContent = '0 processes';
+    }
+}
+
+function handleServiceResult(data) {
+    const pending = state.pendingOps.get(data.request_id);
+    if (!pending) return;
+    state.pendingOps.delete(data.request_id);
+    const machineId = data.machine_id || pending.machineId || '';
+    if (!machineId || machineId !== state.selectedId) return;
+    if (data.machine_id && data.machine_id !== pending.machineId) return;
+    if (!data.ok) {
+        els.opsStatus.textContent = 'Error: ' + (data.error || 'service failed');
+        return;
+    }
+    if (Array.isArray(data.services)) {
+        renderServiceList(machineId, data.services);
+        els.opsStatus.textContent = data.services.length + ' services';
+    } else if (pending.kind === 'service_list') {
+        renderServiceList(machineId, []);
+        els.opsStatus.textContent = '0 services';
+    } else {
+        els.opsStatus.textContent = 'Service ' + (pending.name || '') + ': ' + (pending.op || '') + ' done';
+    }
 }
 
 function autoGrow() {
@@ -2064,7 +2548,24 @@ els.messageInput.addEventListener('keydown', function (event) {
     }
 });
 els.audioStopAll.addEventListener('click', () => stopAllAudio(true));
-window.addEventListener('beforeunload', () => stopAllAudio(true));
+els.fileSendBtn.addEventListener('click', sendFile);
+els.termOpenBtn.addEventListener('click', openTerminal);
+els.termCloseBtn.addEventListener('click', closeTerminal);
+els.termSendBtn.addEventListener('click', sendTerminalInput);
+els.termInput.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault();
+        sendTerminalInput();
+    }
+});
+els.taskRefreshBtn.addEventListener('click', refreshTasks);
+els.serviceRefreshBtn.addEventListener('click', refreshServices);
+function cleanupOnUnload() {
+    stopAllAudio(true);
+    if (state.term.open && state.term.id) closeTerminal();
+}
+window.addEventListener('beforeunload', cleanupOnUnload);
+window.addEventListener('unload', cleanupOnUnload);
 
 /* ---------- start ---------- */
 

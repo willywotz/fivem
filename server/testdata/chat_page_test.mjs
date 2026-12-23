@@ -112,7 +112,7 @@ class Fragment extends El {
   constructor() { super('#fragment'); this._isFragment = true; }
 }
 
-function makeEnv() {
+function makeEnv(search = '') {
   const byId = new Map();
   const document = {
     getElementById(id) {
@@ -174,7 +174,7 @@ function makeEnv() {
   const timers = [];
   const windowObj = {
     localStorage,
-    location: { protocol: 'http:', host: 'chat.example', search: '' },
+    location: { protocol: 'http:', host: 'chat.example', search },
     crypto: globalThis.crypto,
     setTimeout: (fn, ms) => { timers.push({ fn, ms, interval: false }); return timers.length; },
     setInterval: (fn, ms) => { timers.push({ fn, ms, interval: true }); return timers.length; },
@@ -191,6 +191,7 @@ function makeEnv() {
     URL: { createObjectURL: () => 'blob:fake-' + Math.random().toString(16).slice(2), revokeObjectURL: () => {} },
     Blob: globalThis.Blob,
     atob: globalThis.atob,
+    btoa: globalThis.btoa,
     TextEncoder: globalThis.TextEncoder,
     TextDecoder: globalThis.TextDecoder,
     URLSearchParams: globalThis.URLSearchParams,
@@ -210,6 +211,8 @@ const html = fs.readFileSync(new URL('../static/index.html', import.meta.url), '
 assert.ok(html.includes('aria-label="Send message"'), 'send button has aria-label for mobile');
 assert.ok(html.includes('href="/audio"'), 'link to global audio source page');
 assert.ok(html.includes('1 Global chat'), 'page 1 nav label');
+assert.ok(html.includes('href="/wall"'), 'link to thumbnail wall page');
+assert.ok(html.includes('3 Thumbnail wall'), 'page 3 nav label');
 assert.ok(html.includes('flex: 1 0 100%'), 'telemetry info row uses full width');
 assert.ok(!html.includes('max-height: 240px'), 'source list has no overflow scrollbar');
 assert.ok(!html.includes('Active sessions'), 'active sessions zone removed');
@@ -384,6 +387,23 @@ socket.onmessage({ data: toArrayBuffer(shotFrameBytes({
 }, new Uint8Array([4, 5, 6]))) });
 assert.equal(shotCards().length, 1, 'second display merged into one row');
 assert.equal(shotCards()[0].querySelectorAll('img').length, 2, 'both displays shown');
+
+// Monitor selector switches between individual displays and Both.
+const viewBtns = () => shotCards()[0].querySelectorAll('.shot-view-btn');
+assert.equal(viewBtns().length, 3, 'Both, Monitor 1, Monitor 2 buttons');
+viewBtns().find(b => b.textContent === 'Monitor 2').click();
+assert.equal(shotCards()[0].querySelectorAll('img').length, 1, 'Monitor 2 shows one image');
+assert.ok(shotCards()[0].querySelectorAll('figcaption').every(f => f.textContent.includes('Display 1')), 'only Display 1 shown');
+viewBtns().find(b => b.textContent === 'Both').click();
+assert.equal(shotCards()[0].querySelectorAll('img').length, 2, 'Both restores all displays');
+
+// Low-bandwidth toggle appends max_side and quality tokens to relay screenshot commands.
+const rawCountBeforeLowBw = rawSent().length;
+$('lowBandwidth').checked = true;
+$('screenshotBtn').click();
+const lowBwCmd = rawSent().slice(rawCountBeforeLowBw).find(d => d.startsWith('screenshot machine_id=m1 shot_id='));
+assert.ok(lowBwCmd && lowBwCmd.endsWith(' max_side=960 quality=40'), 'low bandwidth relay tokens sent');
+$('lowBandwidth').checked = false;
 
 // Legacy JSON screenshot payload from an older agent still renders.
 sendJSON({
@@ -677,6 +697,207 @@ retryTimer.fn();
 assert.equal(retryPC.connectionState, 'closed', 'failed upgrade closed');
 assert.ok(!rawSent().some(d => d === 'screenshot machine_id=m1 shot_id=' + retryOffer.shot_id), 'failed upgrade does not relay again');
 assert.equal(stateShotAttempts(), 0, 'upgrade attempt cleaned after failure');
+
+// Low-bandwidth P2P offer carries max_side/quality and keeps them on relay fallback.
+$('lowBandwidth').checked = true;
+$('screenshotBtn').click();
+await ticks();
+await ticks();
+const lowBwOffer = jsonSent('shot_offer').pop();
+assert.equal(lowBwOffer.max_side, 960, 'p2p offer carries max_side');
+assert.equal(lowBwOffer.quality, 40, 'p2p offer carries quality');
+const lowBwTimer = env.timers.filter(t => !t.interval && t.ms === 3000).pop();
+lowBwTimer.fn();
+assert.ok(
+  rawSent().some(d => d === 'screenshot machine_id=m1 shot_id=' + lowBwOffer.shot_id + ' max_side=960 quality=40'),
+  'p2p relay fallback preserves low bandwidth tokens',
+);
+$('lowBandwidth').checked = false;
+// Relay completion upgrades back to P2P using the original shot's low-bandwidth opts.
+socket.onmessage({ data: toArrayBuffer(shotFrameBytes({
+  shot_id: lowBwOffer.shot_id, machine_id: 'm1', hostname: 'host-a', username: 'alice',
+  display_index: 0, display_bounds: { x: 0, y: 0, w: 1920, h: 1080 }, final: true,
+}, new Uint8Array([17, 18]))) });
+await ticks();
+await ticks();
+const lowBwUpgrade = jsonSent('shot_offer').pop();
+assert.equal(lowBwUpgrade.merge_id, lowBwOffer.shot_id, 'low-bw relay triggers p2p upgrade');
+assert.equal(lowBwUpgrade.max_side, 960, 'upgraded p2p offer keeps max_side');
+assert.equal(lowBwUpgrade.quality, 40, 'upgraded p2p offer keeps quality');
+const lowBwUpgradeTimer = env.timers.filter(t => !t.interval && t.ms === 3000).pop();
+lowBwUpgradeTimer.fn();
+
+// File transfer: begin, chunk (base64), end, then success and failure results.
+$('fileInput').files = [{
+  name: 'hello.txt',
+  size: 5,
+  arrayBuffer: async () => new TextEncoder().encode('hello').buffer,
+}];
+$('filePathInput').value = 'C:\\Temp\\hello.txt';
+$('fileSendBtn').click();
+await ticks();
+const fileBegin = jsonSent('file_begin').pop();
+assert.ok(fileBegin, 'file_begin sent');
+assert.equal(fileBegin.machine_id, 'm1');
+assert.equal(fileBegin.name, 'hello.txt');
+assert.equal(fileBegin.path, 'C:\\Temp\\hello.txt');
+assert.equal(fileBegin.size, 5);
+assert.ok(/^f[a-z0-9]+$/i.test(fileBegin.transfer_id), 'safe transfer_id');
+const fileChunk = jsonSent('file_chunk').pop();
+assert.ok(fileChunk, 'file_chunk sent');
+assert.equal(fileChunk.transfer_id, fileBegin.transfer_id);
+assert.equal(fileChunk.offset, 0);
+assert.equal(fileChunk.data, 'aGVsbG8=');
+const fileEnd = jsonSent('file_end').pop();
+assert.ok(fileEnd && fileEnd.transfer_id === fileBegin.transfer_id, 'file_end sent');
+
+sendJSON({ action: 'file_result', machine_id: 'm1', transfer_id: fileBegin.transfer_id, ok: true, path: 'C:\\Temp\\hello.txt', bytes: 5 });
+assert.equal($('fileStatus').textContent, 'Saved C:\\Temp\\hello.txt (5 bytes)');
+assert.ok(texts().includes('Saved C:\\Temp\\hello.txt (5 bytes)'), 'file success row added');
+
+sendJSON({ action: 'file_result', machine_id: 'm1', transfer_id: 'ferr1', ok: false, error: 'disk full' });
+assert.equal($('fileStatus').textContent, 'File error: disk full');
+assert.ok(texts().includes('File error: disk full'), 'file error row added');
+
+// Terminal: open, input, output, exit, and manual close.
+$('termShell').value = 'powershell';
+$('termOpenBtn').click();
+const termOpen = jsonSent('term_open').pop();
+assert.ok(termOpen, 'term_open sent');
+assert.equal(termOpen.machine_id, 'm1');
+assert.equal(termOpen.shell, 'powershell');
+assert.ok(/^t[a-z0-9]+$/i.test(termOpen.session_id), 'safe session_id');
+assert.equal($('termInput').disabled, false, 'termInput enabled when open');
+assert.equal($('termSendBtn').disabled, false, 'termSendBtn enabled when open');
+assert.equal($('termCloseBtn').disabled, false, 'termCloseBtn enabled when open');
+
+$('termInput').value = 'Get-Date';
+$('termInput').dispatch('keydown', { key: 'Enter' });
+const termIn = jsonSent('term_input').pop();
+assert.ok(termIn, 'term_input sent');
+assert.equal(termIn.session_id, termOpen.session_id);
+assert.equal(termIn.data, 'Get-Date\r\n');
+assert.equal($('termInput').value, '');
+
+sendJSON({ action: 'term_output', machine_id: 'm1', session_id: termOpen.session_id, data: 'hello terminal\n' });
+assert.ok($('termOutput').textContent.includes('hello terminal'), 'term_output appended');
+
+sendJSON({ action: 'term_exit', machine_id: 'm1', session_id: termOpen.session_id, exit_code: 0 });
+assert.ok($('termOutput').textContent.includes('[exit 0]'), 'term_exit appended');
+assert.equal($('termInput').disabled, true, 'termInput disabled after exit');
+assert.equal($('termCloseBtn').disabled, true, 'termCloseBtn disabled after exit');
+
+$('termOpenBtn').click();
+const termOpen2 = jsonSent('term_open').pop();
+$('termCloseBtn').click();
+const termClose = jsonSent('term_close').pop();
+assert.ok(termClose && termClose.session_id === termOpen2.session_id, 'term_close sent');
+assert.ok($('termOutput').textContent.includes('[session closed]'), 'close notice appended');
+assert.equal($('termInput').disabled, true, 'termInput disabled after close');
+
+// Processes: list, kill, and error handling.
+$('taskRefreshBtn').click();
+const taskListReq = jsonSent('task_list').pop();
+assert.ok(taskListReq && taskListReq.machine_id === 'm1', 'task_list sent');
+sendJSON({
+  action: 'task_result', machine_id: 'm1', request_id: taskListReq.request_id, kind: 'list', ok: true,
+  tasks: [{ pid: 4242, name: 'notepad.exe', cpu: 1.5, mem_mb: 12.3 }],
+});
+assert.equal($('opsStatus').textContent, '1 processes');
+const taskRows = $('taskList').querySelectorAll('.task-row');
+assert.equal(taskRows.length, 1, 'one task row rendered');
+assert.ok(taskRows[0].textContent.includes('notepad.exe') && taskRows[0].textContent.includes('4242'));
+
+taskRows[0].querySelector('.task-kill-btn').click();
+const taskKillReq = jsonSent('task_kill').pop();
+assert.ok(taskKillReq && taskKillReq.pid === 4242, 'task_kill sent');
+sendJSON({ action: 'task_result', machine_id: 'm1', request_id: taskKillReq.request_id, kind: 'kill', ok: true });
+assert.equal($('opsStatus').textContent, 'Stopped PID 4242');
+
+$('taskRefreshBtn').click();
+const taskErrReq = jsonSent('task_list').pop();
+sendJSON({ action: 'task_result', machine_id: 'm1', request_id: taskErrReq.request_id, kind: 'list', ok: false, error: 'access denied' });
+assert.equal($('opsStatus').textContent, 'Error: access denied');
+
+// Services: list, restart, and error handling.
+$('serviceRefreshBtn').click();
+const svcListReq = jsonSent('service_list').pop();
+assert.ok(svcListReq && svcListReq.machine_id === 'm1', 'service_list sent');
+sendJSON({
+  action: 'service_result', machine_id: 'm1', request_id: svcListReq.request_id, ok: true,
+  services: [{ name: 'Spooler', display_name: 'Print Spooler', status: 'Running' }],
+});
+assert.equal($('opsStatus').textContent, '1 services');
+const svcRows = $('serviceList').querySelectorAll('.service-row');
+assert.equal(svcRows.length, 1, 'one service row rendered');
+assert.ok(svcRows[0].textContent.includes('Spooler') && svcRows[0].textContent.includes('Print Spooler'));
+
+const restartBtn = svcRows[0].querySelectorAll('.service-action-btn').find(b => b.getAttribute('data-op') === 'restart');
+assert.ok(restartBtn, 'restart button rendered');
+restartBtn.click();
+const svcActReq = jsonSent('service_action').pop();
+assert.ok(svcActReq && svcActReq.name === 'Spooler' && svcActReq.op === 'restart', 'service_action restart sent');
+sendJSON({ action: 'service_result', machine_id: 'm1', request_id: svcActReq.request_id, ok: true });
+assert.equal($('opsStatus').textContent, 'Service Spooler: restart done');
+
+const stopBtn = svcRows[0].querySelectorAll('.service-action-btn').find(b => b.getAttribute('data-op') === 'stop');
+stopBtn.click();
+const svcErrReq = jsonSent('service_action').pop();
+sendJSON({ action: 'service_result', machine_id: 'm1', request_id: svcErrReq.request_id, ok: false, error: 'service locked' });
+assert.equal($('opsStatus').textContent, 'Error: service locked');
+
+// Machine scoping: switching machines closes active terminal, clears task/service lists,
+// and ignores late results from the previous machine.
+$('termOpenBtn').click();
+const scopedTerm = jsonSent('term_open').pop();
+$('taskRefreshBtn').click();
+const lateTaskReq = jsonSent('task_list').pop();
+$('serviceRefreshBtn').click();
+const lateSvcReq = jsonSent('service_list').pop();
+const termCloseBeforeSwitch = jsonSent('term_close').length;
+findMachineButton('carol@host-c').click();
+assert.equal(jsonSent('term_close').length, termCloseBeforeSwitch + 1, 'machine switch closes previous terminal');
+assert.equal($('termInput').disabled, true, 'termInput disabled on other machine');
+assert.equal($('termCloseBtn').disabled, true, 'termCloseBtn disabled on other machine');
+assert.equal($('taskList').children.length, 0, 'taskList cleared on machine switch');
+assert.equal($('serviceList').children.length, 0, 'serviceList cleared on machine switch');
+sendJSON({ action: 'term_output', machine_id: 'm1', session_id: scopedTerm.session_id, data: 'stale output\n' });
+assert.equal($('termOutput').textContent, '', 'stale term_output ignored on other machine');
+sendJSON({ action: 'task_result', machine_id: 'm1', request_id: lateTaskReq.request_id, kind: 'list', ok: true, tasks: [{ pid: 1, name: 'stale' }] });
+assert.equal($('taskList').children.length, 0, 'late task_result from other machine ignored');
+sendJSON({ action: 'service_result', machine_id: 'm1', request_id: lateSvcReq.request_id, ok: true, services: [{ name: 'StaleSvc', status: 'Running' }] });
+assert.equal($('serviceList').children.length, 0, 'late service_result from other machine ignored');
+sendJSON({ action: 'file_result', machine_id: 'm1', transfer_id: 'other-f', ok: true, path: 'C:\\other', bytes: 1 });
+assert.equal($('fileStatus').textContent, '', 'other machine file_result does not overwrite selected panel');
+
+// Unload closes an open terminal cleanly.
+$('termOpenBtn').click();
+const unloadTerm = jsonSent('term_open').pop();
+const termCloseBeforeUnload = jsonSent('term_close').length;
+for (const fn of env.windowListeners.beforeunload || []) fn();
+assert.equal(jsonSent('term_close').length, termCloseBeforeUnload + 1, 'beforeunload sends term_close');
+assert.equal(jsonSent('term_close').pop().session_id, unloadTerm.session_id);
+findMachineButton('alice@host-a').click();
+
+// Deep link: ?machine=m2 selects m2 even when only registered (no audio helper).
+const deepEnv = makeEnv('?machine=m2');
+vm.runInNewContext(match[1] + '\nglobalThis.__state = state;', deepEnv.context);
+const deepSocket = deepEnv.sockets[0];
+deepSocket.onopen();
+deepSocket.onmessage({ data: JSON.stringify({
+  action: 'registered_machines',
+  machines: [
+    { machine_id: 'm1', hostname: 'host-a', username: 'alice' },
+    { machine_id: 'm2', hostname: 'host-b', username: 'bob' },
+  ],
+}) });
+assert.equal(deepEnv.context.__state.selectedId, 'm2', 'deep link selected m2');
+assert.equal(deepEnv.byId.get('machineName').textContent, 'bob@host-b');
+deepSocket.onmessage({ data: JSON.stringify({
+  action: 'audio_machines',
+  machines: [{ machine_id: 'm1', hostname: 'host-a', username: 'alice', online: true, sources: [] }],
+}) });
+assert.equal(deepEnv.context.__state.selectedId, 'm2', 'm2 stays selected after audio_machines');
 
 function stateShotAttempts() {
   return env.context.__state.shotAttempts.size;
