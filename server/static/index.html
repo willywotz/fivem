@@ -538,7 +538,12 @@
             }
             if (findSession(id) !== s) return;
 
-            const pc = new RTCPeerConnection({ iceServers });
+            const forceRelay = new URLSearchParams(location.search).get('relay') === '1';
+            if (forceRelay && !iceServers.some(s => (s.urls || []).some(u => /^turns?:/.test(u)))) {
+                endSession(s, 'TURN unavailable');
+                return;
+            }
+            const pc = new RTCPeerConnection(forceRelay ? { iceServers, iceTransportPolicy: 'relay' } : { iceServers });
             s.pc = pc;
             pc.addTransceiver('audio', { direction: 'recvonly' });
             pc.onicecandidate = e => {

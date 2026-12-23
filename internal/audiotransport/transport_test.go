@@ -1,27 +1,34 @@
 package audiotransport
 
 import (
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pion/turn/v5"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
-func newOfferer(t *testing.T) *webrtc.PeerConnection {
+func newOffererWithConfig(t *testing.T, cfg webrtc.Configuration) *webrtc.PeerConnection {
 	t.Helper()
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterDefaultCodecs(); err != nil {
 		t.Fatalf("register codecs: %v", err)
 	}
-	pc, err := webrtc.NewAPI(webrtc.WithMediaEngine(m)).NewPeerConnection(webrtc.Configuration{})
+	pc, err := webrtc.NewAPI(webrtc.WithMediaEngine(m)).NewPeerConnection(cfg)
 	if err != nil {
 		t.Fatalf("new offerer: %v", err)
 	}
 	return pc
+}
+
+func newOfferer(t *testing.T) *webrtc.PeerConnection {
+	return newOffererWithConfig(t, webrtc.Configuration{})
 }
 
 func waitState(t *testing.T, pc *webrtc.PeerConnection, want webrtc.PeerConnectionState) {
@@ -156,6 +163,164 @@ func TestAnswerLoopback(t *testing.T) {
 		}
 	}()
 
+	select {
+	case err := <-packetCh:
+		if err != nil {
+			t.Fatalf("read RTP: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no RTP packet received within 5s")
+	}
+}
+
+func relayCandidateSelected(t *testing.T, pc *webrtc.PeerConnection) bool {
+	t.Helper()
+	report := pc.GetStats()
+	candidates := map[string]webrtc.ICECandidateStats{}
+	var selected webrtc.ICECandidatePairStats
+	for id, st := range report {
+		if c, ok := st.(webrtc.ICECandidateStats); ok {
+			candidates[id] = c
+		}
+		if p, ok := st.(webrtc.ICECandidatePairStats); ok && p.Nominated && p.State == webrtc.StatsICECandidatePairStateSucceeded {
+			selected = p
+		}
+	}
+	local, ok := candidates[selected.LocalCandidateID]
+	return ok && local.CandidateType == webrtc.ICECandidateTypeRelay
+}
+
+func TestAnswerRelayOnly(t *testing.T) {
+	const secret = "relay-test-secret"
+	udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	turnSrv, err := turn.NewServer(turn.ServerConfig{
+		Realm:       "test",
+		AuthHandler: turn.NewLongTermAuthHandler(secret, nil),
+		PacketConnConfigs: []turn.PacketConnConfig{{
+			PacketConn: udp,
+			RelayAddressGenerator: &turn.RelayAddressGeneratorStatic{
+				RelayAddress: net.ParseIP("127.0.0.1"),
+				Address:      "127.0.0.1",
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("turn server: %v", err)
+	}
+	t.Cleanup(func() { _ = turnSrv.Close() })
+
+	user, pass, err := turn.GenerateLongTermCredentials(secret, time.Hour)
+	if err != nil {
+		t.Fatalf("credentials: %v", err)
+	}
+	port := udp.LocalAddr().(*net.UDPAddr).Port
+	ice := []webrtc.ICEServer{{
+		URLs:       []string{fmt.Sprintf("turn:127.0.0.1:%d?transport=udp", port)},
+		Username:   user,
+		Credential: pass,
+	}}
+	offerer := newOffererWithConfig(t, webrtc.Configuration{
+		ICEServers:         ice,
+		ICETransportPolicy: webrtc.ICETransportPolicyRelay,
+	})
+	defer func() { _ = offerer.Close() }()
+
+	offererCands := make(chan *webrtc.ICECandidate, 32)
+	offerer.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c != nil {
+			select {
+			case offererCands <- c:
+			default:
+			}
+		}
+	})
+	packetCh := make(chan error, 1)
+	offerer.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		_, _, err := track.ReadRTP()
+		packetCh <- err
+	})
+	if _, err := offerer.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	}); err != nil {
+		t.Fatalf("add transceiver: %v", err)
+	}
+	offer, err := offerer.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("create offer: %v", err)
+	}
+	if err := offerer.SetLocalDescription(offer); err != nil {
+		t.Fatalf("set local offer: %v", err)
+	}
+
+	track, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{
+		MimeType:  webrtc.MimeTypeOpus,
+		ClockRate: 48000,
+		Channels:  2,
+	}, "audio", "s1")
+	if err != nil {
+		t.Fatalf("new track: %v", err)
+	}
+	answerCands := make(chan *webrtc.ICECandidate, 32)
+	answerer, answer, err := Answer(offer, ice, track, func(c *webrtc.ICECandidate) {
+		select {
+		case answerCands <- c:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatalf("Answer: %v", err)
+	}
+	defer func() { _ = answerer.Close() }()
+	if err := offerer.SetRemoteDescription(answer); err != nil {
+		t.Fatalf("set remote answer: %v", err)
+	}
+
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case c := <-offererCands:
+				_ = answerer.AddICECandidate(c.ToJSON())
+			case <-stop:
+				return
+			}
+		}
+	}()
+	go func() {
+		for {
+			select {
+			case c := <-answerCands:
+				_ = offerer.AddICECandidate(c.ToJSON())
+			case <-stop:
+				return
+			}
+		}
+	}()
+
+	waitState(t, offerer, webrtc.PeerConnectionStateConnected)
+	waitState(t, answerer, webrtc.PeerConnectionStateConnected)
+	if !relayCandidateSelected(t, offerer) {
+		t.Fatal("offerer selected pair does not use a relay candidate")
+	}
+
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = track.WriteSample(media.Sample{
+				Data:     []byte{0xF8, 0xFF, 0xFE},
+				Duration: 20 * time.Millisecond,
+			})
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
 	select {
 	case err := <-packetCh:
 		if err != nil {
