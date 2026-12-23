@@ -77,6 +77,16 @@ button { cursor: pointer; }
 }
 .brand h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.01em; }
 .brand p { margin: 0; font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; }
+.page-nav { display: flex; flex-direction: column; gap: 6px; padding: 0 4px; }
+.page-link {
+    display: flex; align-items: center; min-height: 38px; padding: 0 10px;
+    border-radius: var(--radius-sm); border: 1px solid var(--border);
+    background: var(--card); color: var(--text-muted); font-size: 13px; font-weight: 600;
+    text-decoration: none;
+    transition: color 150ms ease, border-color 150ms ease, background 150ms ease;
+}
+.page-link:hover { color: var(--text); border-color: var(--border-strong); }
+.page-link.active { color: var(--accent); border-color: var(--accent); background: var(--muted); }
 .conn-row { display: flex; align-items: center; gap: 8px; padding: 0 4px; }
 .badge {
     display: inline-flex; align-items: center; gap: 6px;
@@ -147,7 +157,7 @@ button { cursor: pointer; }
 .pill.online { color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
 .pill.offline { color: #FCA5A5; border-color: rgba(239, 68, 68, 0.4); }
 .pill[hidden] { display: none; }
-.telemetry { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 100%; }
+.telemetry { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-start; flex: 1 0 100%; max-width: 100%; }
 .chip {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 4px 10px; border-radius: 999px;
@@ -160,7 +170,7 @@ button { cursor: pointer; }
 
 .conversation { flex: 1; overflow-y: auto; padding: 16px 20px; min-height: 0; }
 .conversation:focus-visible { outline-offset: -2px; }
-.messages { display: flex; flex-direction: column; gap: 12px; max-width: 860px; margin: 0 auto; }
+.messages { display: flex; flex-direction: column; gap: 12px; width: 100%; }
 .msg { display: flex; flex-direction: column; gap: 4px; max-width: 100%; }
 .msg.own { align-self: flex-end; align-items: flex-end; }
 .msg-meta { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
@@ -272,7 +282,7 @@ button { cursor: pointer; }
 .source-stop-all { align-self: flex-end; margin-left: 0; }
 .source-stop-all[hidden] { display: none; }
 .audio-detached { display: none; }
-.source-list { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
+.source-list { display: flex; flex-direction: column; gap: 6px; }
 .source-list .source-item:focus-visible { outline-offset: -2px; }
 .source-item {
     display: flex; flex-direction: column; gap: 6px; width: 100%;
@@ -342,6 +352,10 @@ button { cursor: pointer; }
                 <p>machines</p>
             </div>
         </header>
+        <nav class="page-nav" aria-label="Pages">
+            <a class="page-link active" href="/chat" aria-current="page">1 Global chat</a>
+            <a class="page-link" href="/audio">2 Global audio source</a>
+        </nav>
         <div class="conn-row">
             <span id="connectionStatus" class="badge disconnected" role="status" aria-live="polite">Disconnected</span>
             <button id="closeBtn" class="ghost-btn" type="button" disabled>Close</button>
@@ -541,7 +555,7 @@ function el(tag, className, text) {
 /* ---------- rows and persistence ---------- */
 
 function matchesSelected(row) {
-    return !!state.selectedId && (row.machine_id === '' || row.machine_id === state.selectedId);
+    return true;
 }
 function revokeRowUrls(row) {
     if (!row.shots) return;
@@ -590,10 +604,16 @@ function addRow(row) {
 function renderRow(row) {
     if (row.kind === 'screenshot') return renderScreenshotRow(row);
     const wrap = el('div', 'msg ' + row.kind);
+    const addMachineMeta = meta => {
+        if (!row.machine_id) return;
+        const m = machineList().find(x => x.machine_id === row.machine_id);
+        meta.appendChild(el('span', '', m ? shortName(m) : row.machine_id));
+    };
     if (row.kind === 'chat') {
         if (row.own) wrap.classList.add('own');
         const meta = el('div', 'msg-meta');
         meta.appendChild(el('span', '', row.own ? 'You' : 'Browser'));
+        addMachineMeta(meta);
         const t = el('time', '', formatTime(row.ts));
         t.dateTime = row.ts;
         meta.appendChild(t);
@@ -605,6 +625,7 @@ function renderRow(row) {
         wrap.classList.add(row.ok ? 'ok' : 'fail');
         const meta = el('div', 'msg-meta');
         meta.appendChild(el('span', '', row.ok ? 'Command' : 'Command failed'));
+        addMachineMeta(meta);
         const t = el('time', '', formatTime(row.ts));
         meta.appendChild(t);
         wrap.appendChild(meta);
@@ -623,6 +644,7 @@ function renderRow(row) {
     if (row.kind === 'error' || row.kind === 'status') {
         const meta = el('div', 'msg-meta');
         meta.appendChild(el('span', '', row.kind === 'error' ? 'Error' : 'Status report'));
+        addMachineMeta(meta);
         meta.appendChild(el('time', '', formatTime(row.ts)));
         wrap.appendChild(meta);
         wrap.appendChild(el('div', 'bubble', row.text || ''));
@@ -672,18 +694,11 @@ function renderScreenshotRow(row) {
 
 function renderMessages() {
     els.messages.innerHTML = '';
-    if (!state.selectedId) {
-        const empty = el('div', 'empty-state');
-        empty.appendChild(svgEl(['M2 3h20v14H2z', 'M8 21h8', 'M12 17v4'], 32));
-        empty.appendChild(el('span', '', 'Select a machine to see its conversation.'));
-        els.messages.appendChild(empty);
-        return;
-    }
     const rows = state.rows.filter(matchesSelected);
     if (!rows.length) {
         const empty = el('div', 'empty-state');
         empty.appendChild(svgEl(['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'], 32));
-        empty.appendChild(el('span', '', 'No messages for this machine yet.'));
+        empty.appendChild(el('span', '', 'No messages yet.'));
         els.messages.appendChild(empty);
         return;
     }

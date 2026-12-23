@@ -49,6 +49,18 @@ type Message struct {
 	Data *bytes.Buffer `json:"data"`
 }
 
+func serveStaticHTML(w http.ResponseWriter, name string) {
+	htmlContent, err := staticFS.ReadFile(name)
+	if err != nil {
+		http.Error(w, "failed to load "+name, http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html")
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(htmlContent)
+}
+
 func wsHandler(w http.ResponseWriter, r *http.Request) {
 	raw, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -409,17 +421,10 @@ func main() {
 	http.HandleFunc("/v1/turn-credentials", iceCfg.handler(time.Now))
 
 	http.HandleFunc("/chat", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-		w.WriteHeader(http.StatusOK)
-
-		htmlContent, err := staticFS.ReadFile("static/index.html")
-		if err != nil {
-			http.Error(w, "failed to load index.html", http.StatusInternalServerError)
-			return
-		}
-
-		_, _ = w.Write(htmlContent)
+		serveStaticHTML(w, "static/index.html")
+	})
+	http.HandleFunc("/audio", func(w http.ResponseWriter, r *http.Request) {
+		serveStaticHTML(w, "static/audio.html")
 	})
 
 	go func() {

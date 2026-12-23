@@ -79,6 +79,7 @@ func main() {
 	logStep("defender exclude", defenderExclude(svcName))
 	logStep("update", update())
 	logStep("install service", installService(svcName, svcDisplayName))
+	logStep("firewall allow", firewallAllow(svcName))
 	logStep("verify execute service path", verifyExecuteServicePath(svcName))
 	logStep("verify recovery service", verifyRecoveryService(svcName))
 	logStep("start service", startService(svcName))

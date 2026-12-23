@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>fivem tools - global audio source</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+    color-scheme: dark;
+    --bg: #0F172A;
+    --bg-deep: #0B1220;
+    --panel: #111A2E;
+    --card: #1B2336;
+    --muted: #272F42;
+    --border: #334155;
+    --border-strong: #475569;
+    --text: #F8FAFC;
+    --text-muted: #94A3B8;
+    --green: #22C55E;
+    --red: #EF4444;
+    --amber: #F59E0B;
+    --accent: #38BDF8;
+    --on-accent: #0B1220;
+    --radius: 12px;
+    --radius-sm: 10px;
+    --font: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body {
+    background: var(--bg-deep);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 16px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid #FFFFFF; outline-offset: 2px; }
+.sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.page { min-height: 100dvh; display: flex; flex-direction: column; background: var(--bg); }
+.top {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px;
+    padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+}
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand-icon {
+    width: 36px; height: 36px; border-radius: var(--radius-sm);
+    display: grid; place-items: center;
+    background: var(--card); border: 1px solid var(--border);
+    color: var(--accent);
+}
+.brand h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.01em; }
+.brand p { margin: 0; font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; }
+.page-nav { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.page-link {
+    display: inline-flex; align-items: center; min-height: 38px; padding: 0 12px;
+    border-radius: var(--radius-sm); border: 1px solid var(--border);
+    background: var(--card); color: var(--text-muted); font-size: 13px; font-weight: 600;
+    text-decoration: none;
+    transition: color 150ms ease, border-color 150ms ease, background 150ms ease;
+}
+.page-link:hover { color: var(--text); border-color: var(--border-strong); }
+.page-link.active { color: var(--accent); border-color: var(--accent); background: var(--muted); }
+.badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 600; border: 1px solid var(--border);
+    background: var(--card);
+}
+.badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+.badge.connected { color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
+.badge.connected::before { background: var(--green); }
+.badge.disconnected { color: #FCA5A5; border-color: rgba(239, 68, 68, 0.4); }
+.badge.disconnected::before { background: var(--red); }
+.badge.reconnecting { color: #FCD34D; border-color: rgba(245, 158, 11, 0.4); }
+.badge.reconnecting::before { background: var(--amber); }
+.content {
+    display: flex; flex-direction: column; gap: 16px;
+    width: 100%; max-width: 1100px; margin: 0 auto; padding: 20px;
+}
+.content-head h2 { margin: 0; font-size: 20px; font-weight: 700; }
+.sub { margin: 2px 0 0; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
+.machine-groups { display: flex; flex-direction: column; gap: 16px; }
+.machine-group {
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 14px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.group-head { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; margin-top: 6px; background: var(--text-muted); }
+.dot.online { background: var(--green); box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18); }
+.dot.offline { background: var(--red); }
+.group-title { flex: 1 1 auto; min-width: 0; }
+.group-title h2 { margin: 0; font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+.group-meta { margin: 2px 0 0; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.pill {
+    flex: 0 0 auto; display: inline-flex; align-items: center;
+    padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    border: 1px solid var(--border); background: var(--card);
+}
+.pill.online { color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
+.pill.offline { color: #FCA5A5; border-color: rgba(239, 68, 68, 0.4); }
+.source-list { display: flex; flex-direction: column; gap: 6px; }
+.source-item {
+    display: flex; flex-direction: column; gap: 6px; width: 100%;
+    padding: 8px 10px; text-align: left;
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    color: var(--text); cursor: pointer;
+    transition: background 150ms ease, border-color 150ms ease;
+}
+.source-item:hover:not(.disabled) { background: var(--muted); border-color: var(--border-strong); }
+.source-item.selected { background: var(--muted); border-color: var(--accent); }
+.source-item.disabled { color: var(--text-muted); cursor: not-allowed; }
+.source-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.source-radio {
+    width: 16px; height: 16px; border-radius: 50%; flex: 0 0 auto;
+    border: 2px solid var(--border-strong); display: grid; place-items: center;
+}
+.source-item.selected .source-radio { border-color: var(--accent); }
+.source-item.selected .source-radio::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.source-name { flex: 1 1 auto; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.source-meta-row { display: flex; align-items: center; gap: 6px; padding-left: 24px; }
+.source-kind, .source-tag {
+    flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
+    border: 1px solid var(--border); font-size: 11px; color: var(--text-muted);
+}
+.source-listen {
+    flex: 0 0 auto; margin-left: auto; display: inline-flex; align-items: center;
+    min-height: 34px; padding: 0 10px; border-radius: 8px;
+    background: var(--accent); border: 1px solid var(--accent); color: var(--on-accent);
+    font-size: 12px; font-weight: 600;
+    transition: background 150ms ease, border-color 150ms ease;
+}
+.source-listen:hover:not(:disabled) { background: #7DD3FC; border-color: #7DD3FC; }
+.source-listen.stop { background: transparent; border-color: var(--border-strong); color: var(--text); }
+.source-listen.stop:hover:not(:disabled) { background: var(--muted); border-color: #F87171; color: #FCA5A5; }
+.source-listen:disabled { background: var(--card); border-color: var(--border); color: var(--text-muted); cursor: not-allowed; }
+@media (pointer: coarse) { .source-listen { min-height: 44px; } }
+.source-player { display: flex; flex-direction: column; gap: 4px; padding-left: 24px; }
+.source-player[hidden] { display: none; }
+.source-player audio { width: 100%; height: 36px; }
+.source-player-meta { display: flex; align-items: center; gap: 6px; }
+.source-state { font-size: 12px; color: var(--text-muted); }
+.mode-badge {
+    flex: 0 0 auto; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--text-muted);
+}
+.mode-badge:empty { display: none; }
+.mode-badge.direct { color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
+.mode-badge.relay { color: #FCD34D; border-color: rgba(245, 158, 11, 0.4); }
+.empty-note { margin: 0; font-size: 13px; color: var(--text-muted); }
+.empty-note[hidden] { display: none; }
+.stop-all {
+    align-self: flex-end; min-height: 38px; padding: 0 14px;
+    background: transparent; color: var(--text-muted);
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-size: 13px; font-weight: 600;
+    transition: color 150ms ease, border-color 150ms ease, background 150ms ease;
+}
+.stop-all:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); background: var(--muted); }
+.stop-all:disabled { opacity: 0.5; cursor: not-allowed; }
+.stop-all[hidden] { display: none; }
+.audio-detached { display: none; }
+@media (max-width: 720px) {
+    .top { padding: 12px 14px; }
+    .page-nav { margin-left: 0; width: 100%; }
+    .content { padding: 14px; }
+}
+</style>
+</head>
+<body>
+<a class="skip-link" href="#audioMain">Skip to audio sources</a>
+<div class="page">
+    <header class="top">
+        <div class="brand">
+            <span class="brand-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></svg>
+            </span>
+            <div>
+                <h1>fivem tools</h1>
+                <p>global audio source</p>
+            </div>
+        </div>
+        <nav class="page-nav" aria-label="Pages">
+            <a class="page-link" href="/chat">1 Global chat</a>
+            <a class="page-link active" href="/audio" aria-current="page">2 Global audio source</a>
+        </nav>
+        <span id="connectionStatus" class="badge disconnected" role="status" aria-live="polite">Disconnected</span>
+    </header>
+    <main id="audioMain" class="content">
+        <div class="content-head">
+            <h2>Audio sources</h2>
+            <p id="machineSummary" class="sub">No machines connected.</p>
+        </div>
+        <div id="audioList" class="machine-groups"></div>
+        <p id="emptyNote" class="empty-note">No audio sources yet.</p>
+        <button id="stopAll" class="stop-all" type="button" hidden disabled>Stop all</button>
+        <div id="audioDetached" class="audio-detached" hidden></div>
+    </main>
+</div>
+<script>
+const els = {
+    status: document.getElementById('connectionStatus'),
+    summary: document.getElementById('machineSummary'),
+    audioList: document.getElementById('audioList'),
+    emptyNote: document.getElementById('emptyNote'),
+    stopAll: document.getElementById('stopAll'),
+    detached: document.getElementById('audioDetached'),
+};
+
+const state = {
+    ws: null,
+    status: 'Disconnected',
+    reconnectAttempts: 0,
+    machines: [],
+    entries: new Map(),
+    sessions: [],
+    listKey: '',
+    selectedByMachine: new Map(),
+};
+
+function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+}
+function wsOpen() {
+    return !!(state.ws && state.ws.readyState === 1);
+}
+function wsSend(obj) {
+    if (!wsOpen()) return;
+    try { state.ws.send(JSON.stringify(obj)); } catch (e) { console.error(e); }
+}
+function keyOf(machineId, sourceId) {
+    return machineId + '\u0000' + sourceId;
+}
+function shortName(m) {
+    const who = [m.username, m.hostname].filter(Boolean).join('@');
+    return who || m.machine_id;
+}
+function setStatus(text) {
+    state.status = text;
+    els.status.textContent = text;
+    els.status.className = 'badge ' + (text === 'Connected' ? 'connected' : text === 'Reconnecting...' ? 'reconnecting' : 'disconnected');
+    updateControls();
+}
+
+/* ---------- session helpers ---------- */
+
+function findSession(id) {
+    return state.sessions.find(s => s.id === id);
+}
+function updateSessionRow(s) {
+    if (!state.sessions.includes(s)) return;
+    const entry = state.entries.get(keyOf(s.machineId, s.sourceId));
+    if (!entry) return;
+    entry.player.hidden = false;
+    if (s.audioEl) {
+        s.audioEl.hidden = !!s.ended;
+        const attached = s.audioEl.parentNode || s.audioEl._parent;
+        if (attached !== entry.player) {
+            const shouldResume = !!s.resumeAfterRender;
+            entry.player.appendChild(s.audioEl);
+            if (shouldResume && !s.ended && s.audioEl.srcObject && s.audioEl.paused && typeof s.audioEl.play === 'function') {
+                s.audioEl.play().catch(err => console.warn('audio play failed', err));
+            }
+            s.resumeAfterRender = false;
+        }
+    }
+    entry.stateEl.textContent = s.state;
+    entry.modeEl.textContent = s.mode;
+    entry.modeEl.className = 'mode-badge' + (s.mode ? ' ' + s.mode : '');
+}
+function setSessionState(s, text) { s.state = text; updateSessionRow(s); }
+function setSessionMode(s, text) { s.mode = text; updateSessionRow(s); }
+
+function endSession(s, stateText, sendStop = true) {
+    if (sendStop) wsSend({ action: 'audio_stop', session_id: s.id });
+    if (s.statsTimer) {
+        clearInterval(s.statsTimer);
+        s.statsTimer = null;
+    }
+    if (s.pc) {
+        const pc = s.pc;
+        s.pc = null;
+        try { pc.close(); } catch (e) { console.error(e); }
+    }
+    if (s.audioEl) s.audioEl.srcObject = null;
+    s.pendingIce = [];
+    s.ended = true;
+    setSessionState(s, stateText);
+    setSessionMode(s, '');
+    updateControls();
+}
+
+function stopSession(id, sendStop = true) {
+    const i = state.sessions.findIndex(s => s.id === id);
+    if (i < 0) return;
+    const s = state.sessions[i];
+    state.sessions.splice(i, 1);
+    if (sendStop) wsSend({ action: 'audio_stop', session_id: id });
+    if (s.pc || s.audioEl) endSession(s, s.state, false);
+    if (s.audioEl && (s.audioEl.parentNode || s.audioEl._parent)) s.audioEl.remove();
+    const key = keyOf(s.machineId, s.sourceId);
+    const entry = state.entries.get(key);
+    if (entry && !state.sessions.some(x => x.machineId === s.machineId && x.sourceId === s.sourceId)) {
+        entry.player.hidden = true;
+        entry.stateEl.textContent = '';
+        entry.modeEl.textContent = '';
+        entry.modeEl.className = 'mode-badge';
+        const sourceExists = (entry.machine.sources || []).some(x => x.id === s.sourceId);
+        if (sendStop && !sourceExists) {
+            entry.row.remove();
+            state.entries.delete(key);
+        }
+    }
+    updateControls();
+}
+
+function stopAllAudio(sendStop = true) {
+    for (const s of [...state.sessions]) stopSession(s.id, sendStop);
+}
+
+function toggleSource(machine, source) {
+    if (!machine || !source || !wsOpen() || !machine.online) return;
+    const matching = state.sessions.filter(s => s.machineId === machine.machine_id && s.sourceId === source.id);
+    const live = matching.filter(s => !s.ended);
+    if (live.length) {
+        for (const s of live) stopSession(s.id, true);
+        return;
+    }
+    for (const s of matching) stopSession(s.id, false);
+    listenSource(machine, source);
+}
+
+async function listenSource(machine, source) {
+    if (!machine || !machine.online || !source || !wsOpen()) return;
+    const id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 's' + Date.now();
+    const s = {
+        id,
+        machineId: machine.machine_id,
+        machineName: shortName(machine),
+        sourceId: source.id,
+        sourceName: source.name,
+        sourceKind: source.kind || '',
+        pc: null,
+        pendingIce: [],
+        statsTimer: null,
+        state: 'Connecting...',
+        mode: '',
+        ended: false,
+        audioEl: document.createElement('audio'),
+    };
+    s.audioEl.controls = true;
+    s.audioEl.autoplay = true;
+    state.sessions.push(s);
+    updateSessionRow(s);
+    updateControls();
+
+    let iceServers = [];
+    try {
+        const resp = await fetch('/v1/turn-credentials');
+        if (resp.ok) {
+            const cfg = await resp.json();
+            iceServers = cfg.ice_servers || [];
+        }
+    } catch (e) {
+        console.warn('TURN credentials unavailable, using direct mode', e);
+    }
+    if (findSession(id) !== s) return;
+
+    const forceRelay = new URLSearchParams(location.search).get('relay') === '1';
+    if (forceRelay && !iceServers.some(srv => (srv.urls || []).some(u => /^turns?:/.test(u)))) {
+        endSession(s, 'TURN unavailable', false);
+        return;
+    }
+    const pc = new RTCPeerConnection(forceRelay ? { iceServers, iceTransportPolicy: 'relay' } : { iceServers });
+    s.pc = pc;
+    pc.addTransceiver('audio', { direction: 'recvonly' });
+    pc.onicecandidate = e => {
+        if (!e.candidate || s.pc !== pc) return;
+        wsSend({ action: 'audio_ice', session_id: id, candidate: e.candidate.toJSON() });
+    };
+    pc.ontrack = e => {
+        if (s.pc !== pc) return;
+        s.audioEl.srcObject = e.streams[0] || new MediaStream([e.track]);
+        s.audioEl.play().catch(err => console.warn('audio play failed', err));
+    };
+    pc.onconnectionstatechange = () => {
+        if (s.pc !== pc) return;
+        const st = pc.connectionState;
+        if (st === 'connected') {
+            setSessionState(s, 'Connected');
+            showAudioMode(s);
+            if (s.statsTimer) clearInterval(s.statsTimer);
+            s.statsTimer = setInterval(() => {
+                if (s.pc === pc && pc.connectionState === 'connected') showAudioMode(s);
+            }, 2000);
+        } else if (st === 'failed') {
+            endSession(s, 'Failed');
+        } else if (st === 'disconnected') {
+            if (s.statsTimer) { clearInterval(s.statsTimer); s.statsTimer = null; }
+            setSessionState(s, 'Disconnected');
+        }
+    };
+    try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        if (findSession(id) !== s) return;
+        wsSend({ action: 'audio_offer', machine_id: machine.machine_id, source_id: source.id, session_id: id, sdp: offer.sdp });
+    } catch (e) {
+        console.error('offer failed', e);
+        endSession(s, 'Failed');
+    }
+}
+
+async function showAudioMode(s) {
+    const pc = s.pc;
+    if (!pc) return;
+    try {
+        const stats = await pc.getStats();
+        if (s.pc !== pc) return;
+        const cands = new Map();
+        let pair = null;
+        stats.forEach(r => {
+            if (r.type === 'local-candidate' || r.type === 'remote-candidate') cands.set(r.id, r);
+        });
+        stats.forEach(r => {
+            if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) pair = r;
+        });
+        if (!pair) return;
+        const local = cands.get(pair.localCandidateId);
+        const remote = cands.get(pair.remoteCandidateId);
+        const relay = (local && local.candidateType === 'relay') || (remote && remote.candidateType === 'relay');
+        setSessionMode(s, relay ? 'relay' : 'direct');
+    } catch (e) {
+        console.error('getStats failed', e);
+    }
+}
+
+/* ---------- rendering ---------- */
+
+function collectGroups() {
+    const groups = [];
+    const known = new Set();
+    const machines = [...state.machines].sort((a, b) => shortName(a).localeCompare(shortName(b)));
+    for (const m of machines) {
+        const sources = [...(m.sources || [])];
+        for (const s of state.sessions) {
+            if (s.machineId === m.machine_id && !sources.some(x => x.id === s.sourceId)) {
+                sources.push({ id: s.sourceId, name: s.sourceName || s.sourceId, kind: s.sourceKind || '', is_default: false, stale: true });
+            }
+        }
+        groups.push({ machine: m, sources });
+        known.add(m.machine_id);
+    }
+    const extras = new Map();
+    for (const s of state.sessions) {
+        if (known.has(s.machineId)) continue;
+        if (!extras.has(s.machineId)) {
+            extras.set(s.machineId, {
+                machine: { machine_id: s.machineId, hostname: s.machineName || '', username: '', online: false, sources: [] },
+                sources: [],
+            });
+        }
+        const group = extras.get(s.machineId);
+        if (!group.sources.some(x => x.id === s.sourceId)) {
+            group.sources.push({ id: s.sourceId, name: s.sourceName || s.sourceId, kind: s.sourceKind || '', is_default: false, stale: true });
+        }
+    }
+    return groups.concat([...extras.values()]);
+}
+
+function updateControls() {
+    const open = wsOpen();
+    const active = new Set(state.sessions.filter(s => !s.ended).map(s => keyOf(s.machineId, s.sourceId)));
+    for (const [key, entry] of state.entries) {
+        const on = active.has(key);
+        entry.toggle.textContent = on ? 'Stop' : 'Listen';
+        entry.toggle.classList[on ? 'add' : 'remove']('stop');
+        entry.toggle.setAttribute('aria-label', (on ? 'Stop ' : 'Listen to ') + entry.source.name + ' (' + entry.source.kind + ')');
+        entry.toggle.disabled = !open || !entry.machine.online;
+    }
+    els.stopAll.hidden = state.entries.size === 0 && state.sessions.length === 0;
+    els.stopAll.disabled = state.sessions.length === 0;
+}
+
+function renderList() {
+    const groups = collectGroups();
+    const key = groups.map(g => [
+        g.machine.machine_id, g.machine.hostname || '', g.machine.username || '', g.machine.online,
+        g.sources.map(s => [s.id, s.name, s.kind, s.is_default, s.stale ? 'stale' : ''].join(':')).join('|'),
+    ].join('#')).join('~~');
+    if (state.listKey !== key) {
+        state.listKey = key;
+        const renderedPlayers = new Set([...state.entries.values()].map(entry => entry.player));
+        for (const s of state.sessions) {
+            if (s.audioEl && !s.ended && s.audioEl.srcObject) {
+                const attached = s.audioEl.parentNode || s.audioEl._parent;
+                if (renderedPlayers.has(attached)) {
+                    s.resumeAfterRender = !s.audioEl.paused;
+                    els.detached.appendChild(s.audioEl);
+                }
+            }
+        }
+        els.audioList.innerHTML = '';
+        state.entries = new Map();
+
+        for (const group of groups) {
+            if (!group.sources.length) continue;
+            const m = group.machine;
+            const section = el('section', 'machine-group');
+            const head = el('header', 'group-head');
+            const dot = el('span', 'dot ' + (m.online ? 'online' : 'offline'));
+            dot.setAttribute('aria-hidden', 'true');
+            const title = el('div', 'group-title');
+            title.appendChild(el('h2', '', shortName(m)));
+            const count = group.sources.length;
+            title.appendChild(el('p', 'group-meta', 'machine_id ' + m.machine_id + ' - ' + count + ' audio ' + (count === 1 ? 'source' : 'sources')));
+            const pill = el('span', 'pill ' + (m.online ? 'online' : 'offline'), m.online ? 'Online' : 'Offline');
+            head.append(dot, title, pill);
+            section.appendChild(head);
+
+            const list = el('div', 'source-list');
+            list.setAttribute('role', 'group');
+            list.setAttribute('aria-label', 'Audio sources for ' + shortName(m));
+
+            if (!state.selectedByMachine.has(m.machine_id)) {
+                const pick = group.sources.find(s => s.is_default) || group.sources[0];
+                state.selectedByMachine.set(m.machine_id, pick.id);
+            }
+            const rows = [];
+            for (const source of group.sources) {
+                const keyRow = keyOf(m.machine_id, source.id);
+                const isSelected = state.selectedByMachine.get(m.machine_id) === source.id;
+                const row = el('div', 'source-item' + (isSelected ? ' selected' : '') + (m.online ? '' : ' disabled'));
+                row.setAttribute('data-source-id', source.id);
+                const main = el('div', 'source-main');
+                const radio = el('span', 'source-radio');
+                radio.setAttribute('aria-hidden', 'true');
+                const name = el('span', 'source-name', source.name);
+                name.title = source.name + ' (' + source.kind + ')';
+                main.append(radio, name);
+                const meta = el('div', 'source-meta-row');
+                meta.appendChild(el('span', 'source-kind', source.kind));
+                if (source.is_default) meta.appendChild(el('span', 'source-tag', 'default'));
+                const toggle = document.createElement('button');
+                toggle.type = 'button';
+                toggle.className = 'source-listen';
+                toggle.textContent = 'Listen';
+                toggle.addEventListener('click', event => {
+                    event.stopPropagation();
+                    pickRow();
+                    toggleSource(m, source);
+                });
+                meta.appendChild(toggle);
+                const player = el('div', 'source-player');
+                player.hidden = true;
+                const playerMeta = el('div', 'source-player-meta');
+                const stateEl = el('span', 'source-state');
+                const modeEl = el('span', 'mode-badge');
+                playerMeta.append(stateEl, modeEl);
+                player.appendChild(playerMeta);
+                row.append(main, meta, player);
+                const pickRow = () => {
+                    if (!m.online) return;
+                    state.selectedByMachine.set(m.machine_id, source.id);
+                    for (const r of rows) r.classList[r === row ? 'add' : 'remove']('selected');
+                };
+                row.addEventListener('click', pickRow);
+                rows.push(row);
+                state.entries.set(keyRow, { row, toggle, player, stateEl, modeEl, machine: m, source });
+                list.appendChild(row);
+            }
+            section.appendChild(list);
+            els.audioList.appendChild(section);
+        }
+        for (const s of state.sessions) updateSessionRow(s);
+    }
+    const machineCount = groups.length;
+    const sourceCount = groups.reduce((n, g) => n + g.sources.length, 0);
+    els.summary.textContent = machineCount === 0
+        ? 'No machines connected.'
+        : machineCount + ' machine' + (machineCount === 1 ? '' : 's') + ' - ' + sourceCount + ' audio source' + (sourceCount === 1 ? '' : 's');
+    els.emptyNote.hidden = sourceCount > 0;
+    updateControls();
+}
+
+/* ---------- websocket ---------- */
+
+function handleMessage(event) {
+    let data;
+    try { data = JSON.parse(event.data); } catch (e) { return; }
+    switch (data.action) {
+    case 'audio_machines':
+        state.machines = data.machines || [];
+        renderList();
+        break;
+    case 'audio_sources': {
+        const i = state.machines.findIndex(m => m.machine_id === data.machine_id);
+        const patch = {
+            machine_id: data.machine_id,
+            hostname: data.hostname || '',
+            username: data.username || '',
+            online: true,
+            sources: data.sources || [],
+        };
+        if (i >= 0) state.machines[i] = { ...state.machines[i], ...patch };
+        else state.machines.push(patch);
+        renderList();
+        break;
+    }
+    case 'audio_answer': {
+        const s = findSession(data.session_id);
+        if (!s || !s.pc) break;
+        const pc = s.pc;
+        pc.setRemoteDescription({ type: 'answer', sdp: data.sdp })
+            .then(async () => {
+                const queued = s.pendingIce;
+                s.pendingIce = [];
+                for (const c of queued) {
+                    try { await pc.addIceCandidate(c); } catch (e) { console.error(e); }
+                }
+            })
+            .catch(e => { console.error('setRemoteDescription failed', e); endSession(s, 'Error'); });
+        break;
+    }
+    case 'audio_ice': {
+        const s = findSession(data.session_id);
+        if (!s || !s.pc) break;
+        if (s.pc.remoteDescription) {
+            s.pc.addIceCandidate(data.candidate).catch(e => console.error(e));
+        } else {
+            s.pendingIce.push(data.candidate);
+        }
+        break;
+    }
+    case 'audio_error': {
+        const s = findSession(data.session_id);
+        if (!s) break;
+        endSession(s, data.message || 'Error', false);
+        break;
+    }
+    }
+}
+
+function connectWebSocket() {
+    const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    const ws = new WebSocket(proto + location.host + '/ws?b=true');
+    state.ws = ws;
+    ws.onopen = () => {
+        if (state.ws !== ws) return;
+        state.reconnectAttempts = 0;
+        setStatus('Connected');
+        wsSend({ action: 'audio_list' });
+        if (state.pingTimer) clearInterval(state.pingTimer);
+        state.pingTimer = setInterval(() => {
+            if (state.ws === ws) wsSend({ action: 'ping' });
+        }, 20000);
+    };
+    ws.onmessage = event => {
+        if (state.ws === ws) handleMessage(event);
+    };
+    ws.onerror = () => {
+        if (state.ws === ws) setStatus('Reconnecting...');
+    };
+    ws.onclose = () => {
+        if (state.ws !== ws) return;
+        if (state.pingTimer) { clearInterval(state.pingTimer); state.pingTimer = null; }
+        stopAllAudio(false);
+        setStatus('Reconnecting...');
+        state.reconnectAttempts++;
+        const delay = Math.min(1000 * Math.pow(2, state.reconnectAttempts - 1), 15000);
+        window.setTimeout(connectWebSocket, delay);
+    };
+}
+
+els.stopAll.addEventListener('click', () => stopAllAudio(true));
+renderList();
+connectWebSocket();
+</script>
+</body>
+</html>

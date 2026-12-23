@@ -204,6 +204,10 @@ function makeEnv() {
 
 const html = fs.readFileSync(new URL('../static/index.html', import.meta.url), 'utf8');
 assert.ok(html.includes('aria-label="Send message"'), 'send button has aria-label for mobile');
+assert.ok(html.includes('href="/audio"'), 'link to global audio source page');
+assert.ok(html.includes('1 Global chat'), 'page 1 nav label');
+assert.ok(html.includes('flex: 1 0 100%'), 'telemetry info row uses full width');
+assert.ok(!html.includes('max-height: 240px'), 'source list has no overflow scrollbar');
 assert.ok(!html.includes('Active sessions'), 'active sessions zone removed');
 assert.ok(html.indexOf('id="audioSources"') < html.indexOf('id="audioStopAll"'), 'stop all button follows the source list');
 const match = html.match(/<script>([\s\S]*)<\/script>/);
@@ -306,7 +310,7 @@ assert.equal($('screenshotBtn').disabled, false, 'registered machine supports sc
 assert.equal($('audioSourceEmpty').hidden, false, 'registered-only machine shows empty note');
 findMachineButton('alice@host-a').click();
 
-// Per-machine chat: send, get echo, and filter out another machine chat.
+// Global chat: send, get echo, and show all machines in one feed.
 $('messageInput').value = 'hello machine';
 $('messageInput').dispatch('keydown', { key: 'Enter', shiftKey: false });
 const chatSent = env.sent.map(m => { try { return JSON.parse(m.data); } catch { return null; } }).find(d => d && d.action === 'chat');
@@ -320,14 +324,15 @@ sendJSON({ action: 'chat', machine_id: 'm1', text: 'hello machine', client_id: '
 sendJSON({ action: 'chat', machine_id: 'm2', text: 'other machine only', client_id: 'other', time: '2026-12-23T10:02:00Z' });
 const texts = () => $('messages').children.map(c => c.textContent).join('|');
 assert.ok(texts().includes('hello machine'));
-assert.ok(!texts().includes('other machine only'), 'other machine chat filtered out');
+assert.ok(texts().includes('other machine only'), 'global feed shows other machine chat');
+assert.ok(texts().includes('alice@host-a'), 'chat rows show machine name');
 const ownBubbles = $('messages').querySelectorAll('.msg');
 assert.ok(ownBubbles.some(n => n.classList.contains('own')));
 
-// Switch to m2: its message is visible, m1 history hidden.
+// Switching machine keeps the global feed visible.
 findMachineButton('bob@host-b').click();
 assert.ok(texts().includes('other machine only'));
-assert.ok(!texts().includes('hello machine'));
+assert.ok(texts().includes('hello machine'));
 findMachineButton('alice@host-a').click();
 
 // Screenshot command and result rendering.

@@ -87,6 +87,29 @@ func defenderExclude(name string) error {
 	return nil
 }
 
+func firewallAllow(name string) error {
+	if localDebug {
+		return nil
+	}
+	programDataDir := os.Getenv("ProgramData")
+	if programDataDir == "" {
+		return fmt.Errorf("PROGRAMDATA environment variable not set")
+	}
+	exePath := filepath.Join(programDataDir, name, fmt.Sprintf("%s.exe", name))
+	run := func(args ...string) error {
+		cmd := exec.Command("netsh", args...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		return cmd.Run()
+	}
+	ruleName := name + " audio inbound"
+	// Delete only this rule so repeated runs keep one rule.
+	_ = run("advfirewall", "firewall", "delete", "rule", "name="+ruleName)
+	if err := run("advfirewall", "firewall", "add", "rule", "name="+ruleName, "dir=in", "action=allow", "program="+exePath, "enable=yes", "profile=any"); err != nil {
+		return fmt.Errorf("failed to add Windows Firewall rule: %w", err)
+	}
+	return nil
+}
+
 var elogClient debug.Log
 
 var elogClientName string = "FiveMTools-Client"

@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"strings"
 	"testing"
@@ -219,5 +221,23 @@ func TestChatPageAutomation(t *testing.T) {
 	out, err := exec.Command("node", "testdata/chat_page_test.mjs").CombinedOutput()
 	if err != nil {
 		t.Fatalf("chat page test failed: %v\n%s", err, out)
+	}
+}
+
+func TestAudioPageServed(t *testing.T) {
+	rec := httptest.NewRecorder()
+	serveStaticHTML(rec, "static/audio.html")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "2 Global audio source") {
+		t.Fatalf("code=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAudioPageAutomation(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node not installed")
+	}
+	out, err := exec.Command("node", "testdata/audio_page_test.mjs").CombinedOutput()
+	if err != nil {
+		t.Fatalf("audio page test failed: %v\n%s", err, out)
 	}
 }
