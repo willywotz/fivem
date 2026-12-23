@@ -204,6 +204,8 @@ function makeEnv() {
 
 const html = fs.readFileSync(new URL('../static/index.html', import.meta.url), 'utf8');
 assert.ok(html.includes('aria-label="Send message"'), 'send button has aria-label for mobile');
+assert.ok(!html.includes('Active sessions'), 'active sessions zone removed');
+assert.ok(html.indexOf('id="audioSources"') < html.indexOf('id="audioStopAll"'), 'stop all button follows the source list');
 const match = html.match(/<script>([\s\S]*)<\/script>/);
 assert.ok(match, 'inline script found');
 
@@ -264,6 +266,11 @@ assert.equal(firstMeta.querySelector('.source-listen').textContent, 'Listen');
 const secondMeta = sourceButtons()[1].querySelector('.source-meta-row');
 assert.equal(secondMeta.querySelector('.source-kind').textContent, 'output');
 assert.equal(secondMeta.querySelector('.source-tag'), null, 'non-default source has no default tag');
+// Row 3 is the hidden audio player row.
+const firstPlayer = firstRow.children[2];
+assert.ok(firstPlayer.classList.contains('source-player'), 'row 3 is the player row');
+assert.equal(firstPlayer.hidden, true, 'player hidden with no session');
+assert.equal($('audioStopAll').hidden, false, 'stop all shown after sources');
 sourceButtons()[1].click();
 assert.ok(sourceButtons()[1].classList.contains('selected'), 'clicked source selected');
 assert.ok(!sourceButtons()[0].classList.contains('selected'));
@@ -281,6 +288,7 @@ assert.equal($('messageInput').disabled, true);
 assert.equal($('messageInput').value, '', 'm2 has no draft');
 assert.equal($('audioSourceEmpty').hidden, false, 'offline machine with no sources shows empty note');
 assert.equal($('audioStopAll').disabled, true);
+assert.equal($('audioStopAll').hidden, true, 'stop all hidden with no sources');
 assert.equal($('commandHint').textContent, 'Machine is offline.');
 findMachineButton('alice@host-a').click();
 assert.equal($('machineName').textContent, 'alice@host-a');
@@ -382,14 +390,26 @@ const ticks = async () => { await new Promise(r => setImmediate(r)); await new P
 sourceButtons()[0].querySelectorAll('.source-listen')[0].click();
 await ticks();
 await ticks();
-const sourceToggle = sourceButtons()[0].querySelectorAll('.source-listen')[0];
+let sourceToggle = sourceButtons()[0].querySelectorAll('.source-listen')[0];
 assert.equal(sourceToggle.textContent, 'Stop', 'listen button toggles to stop');
 assert.ok(sourceToggle.getAttribute('aria-label').startsWith('Stop '));
 const offer = env.sent.map(m => { try { return JSON.parse(m.data); } catch { return null; } }).find(d => d && d.action === 'audio_offer');
 assert.ok(offer, 'audio offer sent');
 assert.equal(offer.machine_id, 'm1');
 assert.equal(offer.source_id, 'ep1');
-assert.equal($('audioSessions').children.length, 1);
+let playerRow = sourceButtons()[0].children[2];
+assert.equal(playerRow.hidden, false, 'player row shown for active source');
+assert.equal(playerRow.querySelectorAll('audio').length, 1, 'audio tag in row 3');
+assert.equal($('audioStopAll').disabled, false, 'stop all enabled with a session');
+
+// Switching machines and back keeps the session bound to its source row.
+findMachineButton('bob@host-b').click();
+findMachineButton('alice@host-a').click();
+sourceToggle = sourceButtons()[0].querySelectorAll('.source-listen')[0];
+playerRow = sourceButtons()[0].children[2];
+assert.equal(sourceToggle.textContent, 'Stop');
+assert.equal(playerRow.hidden, false, 'player row restored after machine switch');
+assert.equal(playerRow.querySelectorAll('audio').length, 1, 'one audio tag after machine switch');
 
 const pc = pcInstances[0];
 sendJSON({ action: 'audio_answer', session_id: offer.session_id, sdp: 'answer-sdp' });
@@ -399,35 +419,39 @@ pcStats = statsFor('host');
 pc.connectionState = 'connected';
 pc.onconnectionstatechange();
 await ticks();
-assert.equal($('audioSessions').querySelectorAll('.mode-badge')[0].textContent, 'direct', 'direct mode shown');
+assert.equal(sourceButtons()[0].querySelector('.mode-badge').textContent, 'direct', 'direct mode shown');
 
 const modeTimer = env.timers.filter(t => t.interval && t.ms === 2000).pop();
 assert.ok(modeTimer, 'stats poll interval created');
 pcStats = statsFor('relay');
 modeTimer.fn();
 await ticks();
-assert.equal($('audioSessions').querySelectorAll('.mode-badge')[0].textContent, 'relay', 'relay mode shown');
+assert.equal(sourceButtons()[0].querySelector('.mode-badge').textContent, 'relay', 'relay mode shown');
 
 // Failure: helper disconnect error ends session state and frees the toggle.
 sendJSON({ action: 'audio_error', session_id: offer.session_id, message: 'helper disconnected' });
-const session = $('audioSessions').children[0].textContent;
-assert.ok(session.includes('helper disconnected'), 'session shows error state');
+const stateText = sourceButtons()[0].querySelector('.source-state').textContent;
+assert.ok(stateText.includes('helper disconnected'), 'row 3 shows error state');
+assert.equal(playerRow.querySelectorAll('audio')[0].hidden, true, 'audio tag hidden on failure');
 assert.equal(sourceToggle.textContent, 'Listen', 'failed session allows retry');
 
-// Retry: toggle starts a new session and removes the failed row.
+// Retry: toggle starts a new session and replaces the failed player.
 const offersBefore = env.sent.filter(m => { try { return JSON.parse(m.data).action === 'audio_offer'; } catch { return false; } }).length;
 sourceToggle.click();
 await ticks();
 await ticks();
 assert.equal(sourceToggle.textContent, 'Stop');
-assert.equal($('audioSessions').children.length, 1, 'failed row replaced by new session');
+assert.equal(playerRow.querySelectorAll('audio').length, 1, 'one audio tag after retry');
+assert.equal(playerRow.querySelectorAll('audio')[0].hidden, false);
 const offersAfter = env.sent.filter(m => { try { return JSON.parse(m.data).action === 'audio_offer'; } catch { return false; } }).length;
 assert.equal(offersAfter, offersBefore + 1, 'new offer sent on retry');
 
-// Stop toggle removes the live session and sends one audio_stop.
+// Stop toggle hides row 3, removes the audio tag, and sends one audio_stop.
 sourceToggle.click();
-assert.equal($('audioSessions').children.length, 0);
+assert.equal(playerRow.hidden, true, 'player row hidden after stop');
+assert.equal(playerRow.querySelectorAll('audio').length, 0, 'audio tag removed');
 assert.equal(sourceToggle.textContent, 'Listen', 'toggle returns to listen');
+assert.equal($('audioStopAll').disabled, true, 'stop all disabled with no sessions');
 const stopCount = env.sent.filter(m => { try { return JSON.parse(m.data).action === 'audio_stop'; } catch { return false; } }).length;
 assert.equal(stopCount, 1, 'one audio_stop sent');
 

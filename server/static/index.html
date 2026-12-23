@@ -257,18 +257,6 @@ button { cursor: pointer; }
 }
 .audio-panel select:focus-visible { outline-offset: 0; border-color: var(--accent); }
 .audio-panel select:disabled { color: var(--text-muted); border-color: var(--border); }
-.sessions-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.sessions-head h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
-.sessions-head .ghost-btn { margin-left: 0; }
-.sessions { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
-.session {
-    display: flex; flex-direction: column; gap: 8px;
-    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm);
-    padding: 10px;
-}
-.session-top { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
-.session-label { flex: 1 1 auto; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.session-state { flex: 0 0 auto; font-size: 12px; color: var(--text-muted); }
 .mode-badge {
     flex: 0 0 auto; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
     border: 1px solid var(--border); color: var(--text-muted);
@@ -276,8 +264,14 @@ button { cursor: pointer; }
 .mode-badge:empty { display: none; }
 .mode-badge.direct { color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
 .mode-badge.relay { color: #FCD34D; border-color: rgba(245, 158, 11, 0.4); }
-.session-stop { margin-left: 0; flex: 0 0 auto; min-height: 36px; padding: 0 10px; }
-.session audio { width: 100%; height: 36px; }
+.source-player { display: flex; flex-direction: column; gap: 4px; padding-left: 24px; }
+.source-player[hidden] { display: none; }
+.source-player audio { width: 100%; height: 36px; }
+.source-player-meta { display: flex; align-items: center; gap: 6px; }
+.source-state { font-size: 12px; color: var(--text-muted); }
+.source-stop-all { align-self: flex-end; margin-left: 0; }
+.source-stop-all[hidden] { display: none; }
+.audio-detached { display: none; }
 .source-list { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
 .source-list .source-item:focus-visible { outline-offset: -2px; }
 .source-item {
@@ -405,14 +399,8 @@ button { cursor: pointer; }
         <div id="audioSourceLabel" class="field-label">Source</div>
         <div id="audioSources" class="source-list" role="group" aria-labelledby="audioSourceLabel"></div>
         <p id="audioSourceEmpty" class="session-empty">No audio sources for this machine.</p>
-        <section class="sessions" aria-label="Active audio sessions">
-            <div class="sessions-head">
-                <h3>Active sessions</h3>
-                <button id="audioStopAll" class="ghost-btn" type="button" disabled>Stop all</button>
-            </div>
-            <div id="audioSessions"></div>
-            <p id="audioEmpty" class="session-empty">No active sessions.</p>
-        </section>
+        <button id="audioStopAll" class="ghost-btn source-stop-all" type="button" hidden disabled>Stop all</button>
+        <div id="audioDetached" class="audio-detached" hidden></div>
     </aside>
 </div>
 
@@ -444,8 +432,7 @@ const els = {
     audioSources: document.getElementById('audioSources'),
     audioSourceEmpty: document.getElementById('audioSourceEmpty'),
     audioStopAll: document.getElementById('audioStopAll'),
-    audioSessions: document.getElementById('audioSessions'),
-    audioEmpty: document.getElementById('audioEmpty'),
+    audioDetached: document.getElementById('audioDetached'),
 };
 
 function loadJSON(key, fallback) {
@@ -477,6 +464,7 @@ const state = {
     sourceByMachine: new Map(),
     audioPanelKey: null,
     audioSourceButtons: new Map(),
+    sourceRows: new Map(),
     clientId: '',
     sessions: [],
     statusLoading: false,
@@ -941,6 +929,8 @@ function updateControls() {
     else if (!open) els.commandHint.textContent = 'Waiting for connection...';
     else els.commandHint.textContent = '';
 
+    const hasSources = !!(m && (m.sources || []).length);
+    els.audioStopAll.hidden = !hasSources && state.sessions.length === 0;
     els.audioStopAll.disabled = state.sessions.length === 0;
     const activeSources = new Set(state.sessions
         .filter(s => m && s.machineId === m.machine_id && !s.ended)
@@ -1162,18 +1152,39 @@ function autoGrow() {
 function renderAudioPanel() {
     const m = selectedMachine();
     els.audioMachineLabel.textContent = m ? machineLabel(m) : 'No machine selected';
-    const sources = (m && m.sources) || [];
+    const sources = [...((m && m.sources) || [])];
+    if (m) {
+        // Keep active sessions visible when their source disappears from the machine list.
+        for (const s of state.sessions) {
+            if (s.machineId === m.machine_id && !sources.some(x => x.id === s.sourceId)) {
+                sources.push({ id: s.sourceId, name: s.sourceName || s.sourceId, kind: s.sourceKind || '', is_default: false, stale: true });
+            }
+        }
+    }
     let selected = selectedAudioSource(m);
     if (!selected && sources.length) {
         selected = sources.find(s => s.is_default) || sources[0];
         if (m) state.sourceByMachine.set(m.machine_id, selected.id);
     }
     const enabled = !!(m && m.online);
-    const key = (m ? [m.machine_id, m.hostname, m.username, enabled, selected ? selected.id : '', sources.map(s => [s.id, s.name, s.kind, s.is_default].join(':')).join('|')].join('#') : 'none');
+    const key = (m ? [m.machine_id, m.hostname, m.username, enabled, selected ? selected.id : '', sources.map(s => [s.id, s.name, s.kind, s.is_default, s.stale ? 'stale' : ''].join(':')).join('|')].join('#') : 'none');
     if (state.audioPanelKey !== key) {
         state.audioPanelKey = key;
+        // Remember which displayed players were not paused before their rows are detached.
+        const renderedPlayers = new Set([...state.sourceRows.values()].map(entry => entry.player));
+        for (const s of state.sessions) {
+            if (s.audioEl && !s.ended && s.audioEl.srcObject) {
+                const attached = s.audioEl.parentNode || s.audioEl._parent;
+                if (renderedPlayers.has(attached)) {
+                    s.resumeAfterRender = !s.audioEl.paused;
+                    // Move to a persistent host so detaching the row does not pause playback.
+                    els.audioDetached.appendChild(s.audioEl);
+                }
+            }
+        }
         els.audioSources.innerHTML = '';
         state.audioSourceButtons = new Map();
+        state.sourceRows = new Map();
         const rows = [];
         const pick = idx => {
             if (!enabled) return;
@@ -1210,15 +1221,23 @@ function renderAudioPanel() {
                 toggleSource(m, s);
             });
             meta.appendChild(listen);
-            row.append(main, meta);
+            const player = el('div', 'source-player');
+            player.hidden = true;
+            const playerMeta = el('div', 'source-player-meta');
+            const stateEl = el('span', 'source-state');
+            const modeEl = el('span', 'mode-badge');
+            playerMeta.append(stateEl, modeEl);
+            player.appendChild(playerMeta);
+            row.append(main, meta, player);
             row.addEventListener('click', () => pick(i));
             rows.push(row);
             state.audioSourceButtons.set(s.id, { btn: listen, source: s });
+            state.sourceRows.set(s.id, { row, player, stateEl, modeEl });
             els.audioSources.appendChild(row);
         });
+        for (const s of state.sessions) updateSessionRow(s);
     }
     els.audioSourceEmpty.hidden = sources.length > 0;
-    els.audioEmpty.hidden = state.sessions.length > 0;
     updateControls();
 }
 
@@ -1227,41 +1246,31 @@ function findSession(id) {
 }
 
 function updateSessionRow(s) {
-    if (!s.stateEl) return;
-    s.stateEl.textContent = s.state;
-    s.modeEl.textContent = s.mode;
-    s.modeEl.className = 'mode-badge' + (s.mode ? ' ' + s.mode : '');
-    if (s.stopBtn) s.stopBtn.setAttribute('aria-label', 'Stop audio session ' + (s.fullLabel || s.label));
+    if (!state.sessions.includes(s)) return;
+    const m = selectedMachine();
+    if (!m || s.machineId !== m.machine_id) return;
+    const entry = state.sourceRows.get(s.sourceId);
+    if (!entry) return;
+    entry.player.hidden = false;
+    if (s.audioEl) {
+        s.audioEl.hidden = !!s.ended;
+        const attached = s.audioEl.parentNode || s.audioEl._parent;
+        if (attached !== entry.player) {
+            const shouldResume = !!s.resumeAfterRender;
+            entry.player.appendChild(s.audioEl);
+            if (shouldResume && !s.ended && s.audioEl.srcObject && s.audioEl.paused && typeof s.audioEl.play === 'function') {
+                s.audioEl.play().catch(err => console.warn('audio play failed', err));
+            }
+            s.resumeAfterRender = false;
+        }
+    }
+    entry.stateEl.textContent = s.state;
+    entry.modeEl.textContent = s.mode;
+    entry.modeEl.className = 'mode-badge' + (s.mode ? ' ' + s.mode : '');
 }
 
 function setSessionState(s, text) { s.state = text; updateSessionRow(s); }
 function setSessionMode(s, text) { s.mode = text; updateSessionRow(s); }
-
-function addSessionRow(s) {
-    const row = el('div', 'session');
-    const top = el('div', 'session-top');
-    const label = el('span', 'session-label', s.label);
-    label.title = s.fullLabel || s.label;
-    const stateEl = el('span', 'session-state');
-    const modeEl = el('span', 'mode-badge');
-    const stopBtn = el('button', 'ghost-btn session-stop', 'Stop');
-    stopBtn.type = 'button';
-    stopBtn.addEventListener('click', () => stopSession(s.id, true));
-    const audioEl = document.createElement('audio');
-    audioEl.controls = true;
-    audioEl.autoplay = true;
-    top.append(label, stateEl, modeEl, stopBtn);
-    row.append(top, audioEl);
-    els.audioSessions.appendChild(row);
-    s.row = row;
-    s.stateEl = stateEl;
-    s.modeEl = modeEl;
-    s.stopBtn = stopBtn;
-    s.audioEl = audioEl;
-    els.audioEmpty.hidden = true;
-    updateSessionRow(s);
-    updateControls();
-}
 
 function endSession(s, stateText, sendStop = true) {
     if (sendStop) wsSend({ action: 'audio_stop', session_id: s.id });
@@ -1289,11 +1298,24 @@ function stopSession(id, sendStop = true) {
     state.sessions.splice(i, 1);
     if (sendStop) wsSend({ action: 'audio_stop', session_id: id });
     if (s.pc || s.audioEl) endSession(s, s.state, false);
-    if (s.row) s.row.remove();
-    els.audioEmpty.hidden = state.sessions.length > 0;
+    if (s.audioEl && (s.audioEl.parentNode || s.audioEl._parent)) s.audioEl.remove();
+    const m = selectedMachine();
+    if (m && s.machineId === m.machine_id) {
+        const entry = state.sourceRows.get(s.sourceId);
+        if (entry && !state.sessions.some(x => x.machineId === s.machineId && x.sourceId === s.sourceId)) {
+            entry.player.hidden = true;
+            entry.stateEl.textContent = '';
+            entry.modeEl.textContent = '';
+            entry.modeEl.className = 'mode-badge';
+        }
+        if (sendStop && entry && !(m.sources || []).some(x => x.id === s.sourceId)) {
+            state.audioPanelKey = null;
+            renderAudioPanel();
+            return;
+        }
+    }
     updateControls();
 }
-
 function stopAllAudio(sendStop = true) {
     for (const s of [...state.sessions]) stopSession(s.id, sendStop);
 }
@@ -1390,6 +1412,8 @@ async function listenSource(machine, source) {
         id,
         machineId: machine.machine_id,
         sourceId: source.id,
+        sourceName: source.name,
+        sourceKind: source.kind || '',
         label: shortName(machine) + ' - ' + source.name,
         fullLabel,
         pc: null,
@@ -1398,14 +1422,13 @@ async function listenSource(machine, source) {
         state: 'Connecting...',
         mode: '',
         ended: false,
-        row: null,
-        stateEl: null,
-        modeEl: null,
-        stopBtn: null,
-        audioEl: null,
+        audioEl: document.createElement('audio'),
     };
+    s.audioEl.controls = true;
+    s.audioEl.autoplay = true;
     state.sessions.push(s);
-    addSessionRow(s);
+    updateSessionRow(s);
+    updateControls();
 
     let iceServers = [];
     try {
