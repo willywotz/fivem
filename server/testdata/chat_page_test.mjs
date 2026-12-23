@@ -226,6 +226,7 @@ socket.onopen();
 assert.equal($('connectionStatus').textContent, 'Connected');
 assert.ok(env.sent.some(m => m.data === JSON.stringify({ action: 'audio_list' })));
 assert.equal($('screenshotBtn').disabled, true, 'no machine yet');
+assert.equal($('shellBtn').disabled, true, 'shell disabled with no machine');
 
 const sendJSON = obj => socket.onmessage({ data: JSON.stringify(obj) });
 const findMachineButton = name => $('machineList').children.find(b => b.textContent.includes(name));
@@ -248,6 +249,8 @@ assert.equal(findMachineButton('alice@host-a').classList.contains('selected'), t
 assert.equal($('machineName').textContent, 'alice@host-a');
 assert.equal($('machinePill').textContent, 'Online');
 assert.equal($('screenshotBtn').disabled, false);
+assert.equal($('shellBtn').disabled, false);
+assert.equal($('shellInput').disabled, false);
 assert.equal($('messageInput').disabled, false);
 const sourceButtons = () => $('audioSources').children;
 assert.equal(sourceButtons().length, 2);
@@ -288,6 +291,8 @@ findMachineButton('bob@host-b').click();
 assert.equal($('machineName').textContent, 'bob@host-b');
 assert.equal($('machinePill').textContent, 'Offline');
 assert.equal($('screenshotBtn').disabled, true);
+assert.equal($('shellBtn').disabled, true);
+assert.equal($('shellInput').disabled, true);
 assert.equal($('messageInput').disabled, true);
 assert.equal($('messageInput').value, '', 'm2 has no draft');
 assert.equal($('audioSourceEmpty').hidden, false, 'offline machine with no sources shows empty note');
@@ -347,6 +352,18 @@ assert.equal(shots.length, 1);
 const img = $('messages').querySelectorAll('img').find(i => i.src && i.src.startsWith('blob:'));
 assert.ok(img, 'screenshot image rendered');
 assert.ok(img.alt.includes('host-a'), 'image has alt text');
+
+// Shell command sends as raw text and shows the administrator output.
+$('shellInput').value = 'whoami /groups';
+$('shellBtn').click();
+assert.ok(env.sent.some(m => m.data === 'shell machine_id=m1 whoami /groups'), 'shell command sent');
+assert.equal($('shellInput').value, '');
+sendJSON({
+  action: 'shell_result', machine_id: 'm1', command: 'whoami /groups',
+  output: 'NT AUTHORITY\\SYSTEM', exit_code: 0, time: '2026-12-23T10:02:30Z',
+});
+assert.ok(texts().includes('NT AUTHORITY\\SYSTEM'), 'shell output rendered');
+assert.ok($('messages').querySelectorAll('.msg').some(n => n.classList.contains('command') && n.classList.contains('ok')));
 
 // Command result failure and chat error show as error rows.
 sendJSON({ action: 'command_result', machine_id: 'm1', ok: false, text: 'Machine ID not found', time: '2026-12-23T10:03:00Z' });

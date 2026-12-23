@@ -226,6 +226,16 @@ button { cursor: pointer; }
 .btn-primary:hover:not(:disabled) { background: #7DD3FC; border-color: #7DD3FC; }
 .btn-primary:disabled { background: var(--card); border-color: var(--border); color: var(--text-muted); cursor: not-allowed; }
 .hint { font-size: 12px; color: var(--text-muted); }
+.shell-box { display: flex; align-items: center; gap: 8px; flex: 1 1 320px; min-width: 0; }
+.shell-input {
+    flex: 1 1 auto; min-width: 0; min-height: 44px; padding: 0 12px;
+    background: var(--card); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    font-size: 14px;
+}
+.shell-input::placeholder { color: var(--text-muted); }
+.shell-input:focus-visible { outline-offset: 0; border-color: var(--accent); }
+.shell-input:disabled { color: var(--text-muted); border-color: var(--border); cursor: not-allowed; }
 
 .composer {
     display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px;
@@ -391,6 +401,11 @@ button { cursor: pointer; }
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
                 Take screenshot
             </button>
+            <div class="shell-box">
+                <label class="sr-only" for="shellInput">Shell command</label>
+                <input id="shellInput" class="shell-input" type="text" maxlength="2048" placeholder="Shell command" autocomplete="off" disabled>
+                <button id="shellBtn" class="cmd-btn" type="button" disabled>Run</button>
+            </div>
             <span id="commandHint" class="hint"></span>
         </div>
 
@@ -439,6 +454,8 @@ const els = {
     conversation: document.getElementById('conversation'),
     messages: document.getElementById('messages'),
     screenshotBtn: document.getElementById('screenshotBtn'),
+    shellInput: document.getElementById('shellInput'),
+    shellBtn: document.getElementById('shellBtn'),
     commandHint: document.getElementById('commandHint'),
     messageInput: document.getElementById('messageInput'),
     sendBtn: document.getElementById('sendBtn'),
@@ -928,6 +945,9 @@ function updateControls() {
     const canUseMachine = !!(m && m.online);
 
     els.screenshotBtn.disabled = !(open && canUseMachine);
+    els.shellBtn.disabled = !(open && canUseMachine);
+    els.shellInput.disabled = !canUseMachine;
+    els.shellInput.placeholder = canUseMachine ? 'Shell command (administrator)' : 'Shell command';
     els.sendBtn.disabled = !(open && canUseMachine);
     els.closeBtn.disabled = !open;
     els.messageInput.disabled = !canUseMachine;
@@ -1041,6 +1061,21 @@ function connectWebSocket() {
                 handleScreenshot(data);
                 return;
             }
+            if (data.action === 'shell_result') {
+                const lines = ['$ ' + (data.command || '')];
+                const output = String(data.output || '').replace(/\s+$/, '');
+                if (output) lines.push(output);
+                if (data.error) lines.push(data.error);
+                if (data.exit_code) lines.push('[exit ' + data.exit_code + ']');
+                addRow({
+                    machine_id: data.machine_id || '',
+                    kind: 'command',
+                    ok: !data.error && !data.exit_code,
+                    text: lines.join('\n'),
+                    ts: data.time,
+                });
+                return;
+            }
             // Status reports use the raw Status JSON shape without an action.
             if (!data.action && data.machine_id && data.time && typeof data.hostname === 'string') {
                 state.statusInfo.set(data.machine_id, data);
@@ -1125,6 +1160,14 @@ function takeScreenshot() {
     const m = selectedMachine();
     if (!m || !m.online || !wsOpen()) return;
     state.ws.send('screenshot machine_id=' + m.machine_id);
+}
+
+function runShell() {
+    const m = selectedMachine();
+    const command = els.shellInput.value.trim();
+    if (!m || !m.online || !command || !wsOpen()) return;
+    state.ws.send('shell machine_id=' + m.machine_id + ' ' + command);
+    els.shellInput.value = '';
 }
 
 function handleScreenshot(data) {
@@ -1518,6 +1561,13 @@ async function listenSource(machine, source) {
 els.search.addEventListener('input', renderMachines);
 els.closeBtn.addEventListener('click', () => closeConnection(1000, 'User initiated close'));
 els.screenshotBtn.addEventListener('click', takeScreenshot);
+els.shellBtn.addEventListener('click', runShell);
+els.shellInput.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault();
+        runShell();
+    }
+});
 els.sendBtn.addEventListener('click', sendChat);
 els.messageInput.addEventListener('input', autoGrow);
 els.messageInput.addEventListener('keydown', function (event) {

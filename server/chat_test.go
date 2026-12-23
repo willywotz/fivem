@@ -241,3 +241,74 @@ func TestAudioPageAutomation(t *testing.T) {
 		t.Fatalf("audio page test failed: %v\n%s", err, out)
 	}
 }
+
+func TestShellCommandTargetsMachine(t *testing.T) {
+	requesterC, requesterS := wsPair(t)
+	targetC, targetS := wsPair(t)
+
+	wsConnectionsMachineIDMutex.Lock()
+	wsConnectionsMachineID["m9"] = targetS
+	wsConnectionsMachineIDMutex.Unlock()
+	t.Cleanup(func() {
+		wsConnectionsMachineIDMutex.Lock()
+		delete(wsConnectionsMachineID, "m9")
+		wsConnectionsMachineIDMutex.Unlock()
+	})
+
+	handleText(requesterS, []byte("shell machine_id=m9 whoami /groups"))
+
+	_ = targetC.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var req shellRequest
+	if err := targetC.ReadJSON(&req); err != nil {
+		t.Fatalf("target read: %v", err)
+	}
+	if req.Action != "shell" || req.Command != "whoami /groups" {
+		t.Fatalf("got %+v", req)
+	}
+
+	_ = requesterC.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var res commandResult
+	if err := requesterC.ReadJSON(&res); err != nil {
+		t.Fatalf("read result: %v", err)
+	}
+	if res.Action != "command_result" || res.MachineID != "m9" || !res.OK {
+		t.Fatalf("got %+v", res)
+	}
+}
+
+func TestShellCommandRejectsInvalidInput(t *testing.T) {
+	requesterC, requesterS := wsPair(t)
+	handleShellCommand(requesterS, []byte("shell machine_id=m9"))
+	_ = requesterC.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var res commandResult
+	if err := requesterC.ReadJSON(&res); err != nil {
+		t.Fatalf("read result: %v", err)
+	}
+	if res.OK || res.Text == "" {
+		t.Fatalf("got %+v", res)
+	}
+}
+
+func TestShellResultBroadcastsToBrowsers(t *testing.T) {
+	_, machineS := wsPair(t)
+	wsConnectionsMachineIDMutex.Lock()
+	wsConnectionsMachineID["m9"] = machineS
+	wsConnectionsMachineIDMutex.Unlock()
+	t.Cleanup(func() {
+		wsConnectionsMachineIDMutex.Lock()
+		delete(wsConnectionsMachineID, "m9")
+		wsConnectionsMachineIDMutex.Unlock()
+	})
+	handleText(machineS, []byte(`{"action":"shell_result","machine_id":"m9","command":"whoami","output":"system","exit_code":0}`))
+	var got struct {
+		Action    string `json:"action"`
+		MachineID string `json:"machine_id"`
+		Output    string `json:"output"`
+	}
+	if err := json.Unmarshal(nextBroadcast(t), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.Action != "shell_result" || got.MachineID != "m9" || got.Output != "system" {
+		t.Fatalf("got %+v", got)
+	}
+}

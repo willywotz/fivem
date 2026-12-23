@@ -156,6 +156,10 @@ func handleText(c *wsConn, p []byte) {
 		handleScreenshotCommand(c, p)
 		return
 	}
+	if len(p) >= 5 && string(p[:5]) == "shell" {
+		handleShellCommand(c, p)
+		return
+	}
 
 	var sig Signal
 	if err := json.Unmarshal(p, &sig); err == nil && strings.HasPrefix(sig.Action, "audio_") {
@@ -209,6 +213,18 @@ func handleText(c *wsConn, p []byte) {
 		handleChat(c, data.MachineID, data.Text)
 	} else if data.Action == "screenshot" {
 		log.Printf("Received screenshot data from %s, %s, %s", data.MachineID, data.Hostname, data.Username)
+		wsChannel <- Message{
+			Type: websocket.TextMessage,
+			Data: bytes.NewBuffer(p),
+		}
+	} else if data.Action == "shell_result" {
+		wsConnectionsMachineIDMutex.Lock()
+		isMachine := wsConnectionsMachineID[data.MachineID] == c
+		wsConnectionsMachineIDMutex.Unlock()
+		if !isMachine {
+			return
+		}
+		log.Printf("Received shell result from %s", data.MachineID)
 		wsChannel <- Message{
 			Type: websocket.TextMessage,
 			Data: bytes.NewBuffer(p),
@@ -382,6 +398,40 @@ func handleScreenshotCommand(c *wsConn, p []byte) {
 		return
 	}
 	writeCommandResult(c, "", false, "Invalid screenshot command")
+}
+
+const maxShellCommandBytes = 2048
+
+type shellRequest struct {
+	Action  string `json:"action"`
+	Command string `json:"command"`
+}
+
+func handleShellCommand(c *wsConn, p []byte) {
+	rest := strings.TrimSpace(strings.TrimPrefix(string(p), "shell"))
+	if !strings.HasPrefix(rest, "machine_id=") {
+		writeCommandResult(c, "", false, "Invalid shell command")
+		return
+	}
+	machineID, command, ok := strings.Cut(strings.TrimPrefix(rest, "machine_id="), " ")
+	command = strings.TrimSpace(command)
+	if !ok || machineID == "" || len(machineID) > maxMachineIDBytes || command == "" || len(command) > maxShellCommandBytes {
+		writeCommandResult(c, "", false, "Invalid shell command")
+		return
+	}
+	wsConnectionsMachineIDMutex.Lock()
+	targetConn, exists := wsConnectionsMachineID[machineID]
+	wsConnectionsMachineIDMutex.Unlock()
+	if !exists {
+		writeCommandResult(c, machineID, false, "Machine ID not found")
+		return
+	}
+	if err := targetConn.WriteJSON(shellRequest{Action: "shell", Command: command}); err != nil {
+		log.Printf("Error sending shell command to machine ID %s: %v", machineID, err)
+		writeCommandResult(c, machineID, false, "Failed to send shell command")
+		return
+	}
+	writeCommandResult(c, machineID, true, "Shell command sent to machine ID "+machineID)
 }
 
 type Status struct {

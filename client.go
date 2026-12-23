@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -12,9 +13,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -22,6 +25,7 @@ import (
 	"github.com/moutend/go-hook/pkg/keyboard"
 	"github.com/moutend/go-hook/pkg/mouse"
 	"github.com/moutend/go-hook/pkg/types"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
 
@@ -145,6 +149,13 @@ func handleWebsocket(from string) {
 	}
 	defer func() { _ = conn.Close() }()
 
+	var writeMu sync.Mutex
+	sendJSON := func(v any) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return conn.WriteJSON(v)
+	}
+
 	conn.SetPingHandler(func(appData string) error {
 		return conn.WriteMessage(websocket.PongMessage, []byte(appData))
 	})
@@ -153,7 +164,7 @@ func handleWebsocket(from string) {
 	localHostname, _ := os.Hostname()
 	localUsername, _ := os.LookupEnv("USERNAME")
 
-	_ = conn.WriteJSON(map[string]string{
+	_ = sendJSON(map[string]string{
 		"action":     "register",
 		"machine_id": localMachineID,
 		"hostname":   localHostname,
@@ -169,42 +180,107 @@ func handleWebsocket(from string) {
 			break
 		}
 
-		_ = messageType // Ignore message type for now
-		_ = p           // Ignore payload for now
+		if messageType != websocket.TextMessage || len(p) == 0 {
+			continue
+		}
+		if len(p) >= 15 && string(p[:15]) == "take_screenshot" {
+			slog.Info("taking screenshot")
 
-		if messageType == websocket.TextMessage && p != nil {
-			if string(p[:15]) == "take_screenshot" {
-				slog.Info("taking screenshot")
+			var data struct {
+				Action    string `json:"action"`
+				MachineID string `json:"machine_id"`
+				Hostname  string `json:"hostname"`
+				Username  string `json:"username"`
 
-				var data struct {
-					Action    string `json:"action"`
-					MachineID string `json:"machine_id"`
-					Hostname  string `json:"hostname"`
-					Username  string `json:"username"`
-
-					Data  []*CaptureScreenshotItem `json:"data"`
-					Error string                   `json:"error"`
-				}
-
-				data.Action = "screenshot"
-				data.MachineID = localMachineID
-				data.Hostname = localHostname
-				data.Username = localUsername
-
-				var err error
-				if data.Data, err = CaptureScreenshot(); err != nil {
-					data.Error = fmt.Sprintf("failed to capture screenshot: %v", err)
-					slog.Error("failed to capture screenshot", "err", err)
-				}
-
-				if err := conn.WriteJSON(data); err != nil {
-					slog.Error("failed to send screenshot results", "err", err)
-				}
-
-				continue
+				Data  []*CaptureScreenshotItem `json:"data"`
+				Error string                   `json:"error"`
 			}
+
+			data.Action = "screenshot"
+			data.MachineID = localMachineID
+			data.Hostname = localHostname
+			data.Username = localUsername
+
+			var err error
+			if data.Data, err = CaptureScreenshot(); err != nil {
+				data.Error = fmt.Sprintf("failed to capture screenshot: %v", err)
+				slog.Error("failed to capture screenshot", "err", err)
+			}
+
+			if err := sendJSON(data); err != nil {
+				slog.Error("failed to send screenshot results", "err", err)
+			}
+
+			continue
+		}
+
+		var req struct {
+			Action  string `json:"action"`
+			Command string `json:"command"`
+		}
+		if json.Unmarshal(p, &req) == nil && req.Action == "shell" && strings.TrimSpace(req.Command) != "" {
+			go func(command string) {
+				result := runShellCommand(localMachineID, command)
+				if err := sendJSON(result); err != nil {
+					slog.Error("failed to send shell results", "err", err)
+				}
+			}(req.Command)
 		}
 	}
+}
+
+const maxShellOutputBytes = 64 * 1024
+
+type shellResult struct {
+	Action    string `json:"action"`
+	MachineID string `json:"machine_id"`
+	Command   string `json:"command"`
+	Output    string `json:"output"`
+	ExitCode  int    `json:"exit_code"`
+	Error     string `json:"error,omitempty"`
+}
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	left := b.max - b.buf.Len()
+	if left > 0 {
+		if len(p) > left {
+			_, _ = b.buf.Write(p[:left])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+// runShellCommand executes in the service account (SYSTEM), so commands have
+// administrator rights without a UAC prompt.
+func runShellCommand(machineID, command string) shellResult {
+	res := shellResult{Action: "shell_result", MachineID: machineID, Command: command}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "cmd.exe", "/C", command)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	out := &limitedBuffer{max: maxShellOutputBytes}
+	cmd.Stdout = out
+	cmd.Stderr = out
+	err := cmd.Run()
+	res.Output = out.buf.String()
+	if ctx.Err() == context.DeadlineExceeded {
+		res.Error = "command timed out"
+	}
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			res.ExitCode = exitErr.ExitCode()
+		} else if res.Error == "" {
+			res.Error = err.Error()
+		}
+	}
+	return res
 }
 
 func handleUpdateClientStatus(from string) {

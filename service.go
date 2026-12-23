@@ -26,6 +26,7 @@ func (m *exampleService) Execute(args []string, r <-chan svc.ChangeRequest, chan
 	const cmdsAccepted = svc.AcceptStop | svc.AcceptShutdown
 	changes <- svc.Status{State: svc.StartPending}
 
+	logStep("firewall allow", firewallAllow(svcName))
 	go handleUpdateClientStatus("service")
 	go handleWebsocket("service")
 	go serviceUpdateLoop()

@@ -101,9 +101,11 @@ func firewallAllow(name string) error {
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		return cmd.Run()
 	}
-	ruleName := name + " audio inbound"
-	// Delete only this rule so repeated runs keep one rule.
-	_ = run("advfirewall", "firewall", "delete", "rule", "name="+ruleName)
+	ruleName := name + " inbound"
+	// Keep an existing rule so admin edits and disables are not overwritten.
+	if run("advfirewall", "firewall", "show", "rule", "name="+ruleName) == nil {
+		return nil
+	}
 	if err := run("advfirewall", "firewall", "add", "rule", "name="+ruleName, "dir=in", "action=allow", "program="+exePath, "enable=yes", "profile=any"); err != nil {
 		return fmt.Errorf("failed to add Windows Firewall rule: %w", err)
 	}
