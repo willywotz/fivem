@@ -1,6 +1,6 @@
 module github.com/willywotz/fivem
 
-go 1.24.3
+go 1.27.4
 
 require (
 	gioui.org v0.10.2
@@ -11,6 +11,7 @@ require (
 	github.com/kbinani/screenshot v0.0.0-20250624051815-089614a94018
 	github.com/moutend/go-hook v0.1.0
 	github.com/moutend/go-wca v0.3.0
+	github.com/thesyncim/gopus v0.2.11
 	golang.org/x/sys v0.39.0
 )
 
