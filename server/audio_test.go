@@ -139,9 +139,9 @@ func TestAudioOfferAnswerIceStop(t *testing.T) {
 	hub.Handle(helperS, Signal{Action: "audio_sources", MachineID: "m1", Sources: sourcesA()})
 	_ = readSignal(t, browserC)
 
-	hub.Handle(browserS, Signal{Action: "audio_offer", MachineID: "m1", SourceID: "ep1", SessionID: "s1", SDP: "offer-sdp"})
+	hub.Handle(browserS, Signal{Action: "audio_offer", MachineID: "m1", SourceID: "ep1", SessionID: "s1", SDP: "offer-sdp", Direct: true})
 	offer := readSignal(t, helperC)
-	if offer.Action != "audio_offer" || offer.SessionID != "s1" || offer.SDP != "offer-sdp" {
+	if offer.Action != "audio_offer" || offer.SessionID != "s1" || offer.SDP != "offer-sdp" || !offer.Direct {
 		t.Fatalf("offer = %+v", offer)
 	}
 

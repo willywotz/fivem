@@ -36,6 +36,9 @@ type shotP2PSession struct {
 	queued []webrtc.ICECandidateInit
 }
 
+// mergeID is the shot_id of the relayed row this P2P capture replaces.
+// It is empty for a normal P2P request.
+
 func (s *shotP2PSession) stop() {
 	s.once.Do(func() {
 		if s.timer != nil {
@@ -68,13 +71,13 @@ func newShotP2PManager(send func(any) error, machineID, hostname, username strin
 	}
 }
 
-func (m *shotP2PManager) handle(action, shotID, sdp string, candidate json.RawMessage) {
+func (m *shotP2PManager) handle(action, shotID, mergeID, sdp string, candidate json.RawMessage) {
 	switch action {
 	case "shot_offer":
 		if shotID == "" || sdp == "" {
 			return
 		}
-		go m.startOffer(shotID, sdp)
+		go m.startOffer(shotID, mergeID, sdp)
 	case "shot_ice":
 		if shotID == "" || len(candidate) == 0 {
 			return
@@ -160,7 +163,7 @@ func fetchShotICEServers() []webrtc.ICEServer {
 	return ice
 }
 
-func (m *shotP2PManager) startOffer(shotID, sdp string) {
+func (m *shotP2PManager) startOffer(shotID, mergeID, sdp string) {
 	ice := fetchShotICEServers()
 	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: ice})
 	if err != nil {
@@ -177,9 +180,13 @@ func (m *shotP2PManager) startOffer(shotID, sdp string) {
 			logShotError("failed to send shot ICE", err)
 		}
 	})
+	headerShotID := shotID
+	if mergeID != "" {
+		headerShotID = mergeID
+	}
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 		dc.OnOpen(func() {
-			go m.sendCapture(shotID, dc)
+			go m.sendCapture(headerShotID, dc)
 		})
 	})
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {

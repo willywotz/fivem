@@ -18,6 +18,7 @@ type shotSignal struct {
 	Action    string          `json:"action"`
 	MachineID string          `json:"machine_id,omitempty"`
 	ShotID    string          `json:"shot_id,omitempty"`
+	MergeID   string          `json:"merge_id,omitempty"`
 	SDP       string          `json:"sdp,omitempty"`
 	Candidate json.RawMessage `json:"candidate,omitempty"`
 	Message   string          `json:"message,omitempty"`

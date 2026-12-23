@@ -371,3 +371,24 @@ func TestFetchICEServers(t *testing.T) {
 		t.Fatal("empty urls: want error")
 	}
 }
+
+func TestSTUNOnly(t *testing.T) {
+	in := []webrtc.ICEServer{
+		{URLs: []string{"stun:a:19302", "stun:b:3478"}},
+		{URLs: []string{"turn:a:3478?transport=udp", "turn:a:3478?transport=tcp"}, Username: "u", Credential: "c"},
+		{URLs: []string{"stun:c:3478", "turns:d:5349"}, Username: "x", Credential: "y"},
+	}
+	got := STUNOnly(in)
+	if len(got) != 2 {
+		t.Fatalf("servers = %+v", got)
+	}
+	if len(got[0].URLs) != 2 || got[0].URLs[0] != "stun:a:19302" {
+		t.Fatalf("stun server = %+v", got[0])
+	}
+	if len(got[1].URLs) != 1 || got[1].URLs[0] != "stun:c:3478" {
+		t.Fatalf("mixed server = %+v", got[1])
+	}
+	if out := STUNOnly([]webrtc.ICEServer{{URLs: []string{"turn:h:3478"}}}); len(out) != 0 {
+		t.Fatalf("turn only = %+v", out)
+	}
+}

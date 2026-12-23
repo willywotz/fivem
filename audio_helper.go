@@ -340,6 +340,9 @@ func (h *audioHelper) runOffer(ctx context.Context, ses *audioSession, source au
 	} else {
 		slog.Warn("invalid credentials URL", "err", err)
 	}
+	if sig.Direct {
+		ice = audiotransport.STUNOnly(ice)
+	}
 	if ctx.Err() != nil {
 		_ = capture.Close()
 		return

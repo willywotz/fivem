@@ -28,6 +28,7 @@ type Signal struct {
 	Username  string          `json:"username,omitempty"`
 	SourceID  string          `json:"source_id,omitempty"`
 	SessionID string          `json:"session_id,omitempty"`
+	Direct    bool            `json:"direct,omitempty"`
 	SDP       string          `json:"sdp,omitempty"`
 	Candidate json.RawMessage `json:"candidate,omitempty"`
 	Sources   []Source        `json:"sources,omitempty"`

@@ -113,7 +113,10 @@ function makeEnv() {
   }
   const fetch = async (url) => {
     if (String(url).startsWith('/v1/turn-credentials')) {
-      return { ok: true, json: async () => ({ ice_servers: [{ urls: ['stun:stun.example.org'] }] }) };
+      return { ok: true, json: async () => ({ ice_servers: [
+        { urls: ['stun:stun.example.org'] },
+        { urls: ['turn:turn.example.org:3478'], username: 'u', credential: 'c' },
+      ] }) };
     }
     return { ok: false, json: async () => ({}) };
   };
@@ -149,7 +152,7 @@ assert.ok(!html.includes('max-height: 240px'), 'source list has no overflow scro
 assert.ok(html.indexOf('id="audioList"') < html.indexOf('id="stopAll"'), 'stop all follows the source list');
 
 const env = makeEnv();
-vm.runInNewContext(html.match(/<script>([\s\S]*)<\/script>/)[1], env.context);
+vm.runInNewContext(html.match(/<script>([\s\S]*)<\/script>/)[1] + '\nglobalThis.__state = state;', env.context);
 const $ = id => env.byId.get(id);
 const socket = env.sockets[0];
 assert.ok(socket, 'websocket created');
@@ -161,6 +164,9 @@ assert.ok(env.sent.some(m => m.data === JSON.stringify({ action: 'audio_list' })
 assert.equal($('stopAll').hidden, true, 'stop all hidden with no sources');
 
 const sendJSON = obj => socket.onmessage({ data: JSON.stringify(obj) });
+const jsonSent = action => env.sent
+  .map(m => { try { return JSON.parse(m.data); } catch { return null; } })
+  .filter(d => d && d.action === action);
 sendJSON({
   action: 'audio_machines',
   machines: [
@@ -237,6 +243,33 @@ pc.connectionState = 'connected';
 pc.onconnectionstatechange();
 await ticks();
 assert.equal(aliceRows[0].querySelector('.mode-badge').textContent, 'relay', 'relay mode shown');
+await ticks();
+await ticks();
+
+// A relayed source tries a direct-only connection in the background.
+const upgradeOffer = jsonSent('audio_offer').pop();
+assert.equal(upgradeOffer.direct, true, 'direct upgrade offer');
+assert.notEqual(upgradeOffer.session_id, offer.session_id);
+assert.ok(pc.cfg.iceServers.some(s => (s.urls || []).some(u => /^turns?:/i.test(u))), 'initial offer has TURN');
+const upgradePC = pcInstances[pcInstances.length - 1];
+assert.ok(upgradePC.cfg.iceServers.every(s => (s.urls || []).every(u => !/^turns?:/i.test(u))), 'no TURN in upgrade');
+sendJSON({ action: 'audio_answer', session_id: upgradeOffer.session_id, sdp: 'direct-answer' });
+await ticks();
+assert.equal(upgradePC.remoteDescription, true, 'upgrade answer applied');
+pcStats = new Map([
+  ['l1', { id: 'l1', type: 'local-candidate', candidateType: 'host' }],
+  ['r1', { id: 'r1', type: 'remote-candidate', candidateType: 'host' }],
+  ['p1', { id: 'p1', type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'l1', remoteCandidateId: 'r1' }],
+]);
+upgradePC.connectionState = 'connected';
+upgradePC.onconnectionstatechange();
+await ticks();
+await ticks();
+assert.equal(aliceRows[0].querySelector('.mode-badge').textContent, 'direct', 'switches to direct');
+assert.equal(aliceRows[0].children[2].querySelectorAll('audio').length, 1, 'one audio tag after switch');
+assert.equal(pc.connectionState, 'closed', 'relayed pc closed');
+assert.ok(env.context.__state.sessions.length === 1 && env.context.__state.sessions[0].id === upgradeOffer.session_id, 'direct session adopted');
+assert.ok(jsonSent('audio_stop').some(m => m.session_id === offer.session_id), 'relayed session stopped');
 
 // Second source gets its own independent toggle and row 3.
 const speakersToggle = aliceRows[1].querySelector('.source-listen');
@@ -251,8 +284,8 @@ $('stopAll').click();
 assert.equal(aliceRows[0].children[2].hidden, true);
 assert.equal(aliceRows[1].children[2].hidden, true);
 assert.equal($('stopAll').disabled, true);
-const stopCount = env.sent.filter(m => { try { return JSON.parse(m.data).action === 'audio_stop'; } catch { return false; } }).length;
-assert.equal(stopCount, 2, 'two audio_stop messages sent');
+const stopCount = jsonSent('audio_stop').length;
+assert.equal(stopCount, 3, 'one stop for the switch and two for stop all');
 
 // Failure on a single source keeps row 3 error state and allows retry.
 toggle.click();
@@ -264,5 +297,34 @@ assert.ok(aliceRows[0].querySelector('.source-state').textContent.includes('help
 assert.equal(toggle.textContent, 'Listen', 'retry available after failure');
 toggle.click();
 assert.equal(toggle.textContent, 'Stop', 'retry starts a new session');
+await ticks();
+await ticks();
+
+// A failed background direct attempt leaves the relayed session playing.
+const retryOffer = jsonSent('audio_offer').pop();
+const retryPC = pcInstances[pcInstances.length - 1];
+sendJSON({ action: 'audio_answer', session_id: retryOffer.session_id, sdp: 'retry-answer' });
+await ticks();
+pcStats = new Map([
+  ['l1', { id: 'l1', type: 'local-candidate', candidateType: 'relay' }],
+  ['r1', { id: 'r1', type: 'remote-candidate', candidateType: 'host' }],
+  ['p1', { id: 'p1', type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'l1', remoteCandidateId: 'r1' }],
+]);
+retryPC.connectionState = 'connected';
+retryPC.onconnectionstatechange();
+await ticks();
+await ticks();
+const failedOffer = jsonSent('audio_offer').pop();
+assert.equal(failedOffer.direct, true, 'retry also tries direct');
+const failedPC = pcInstances[pcInstances.length - 1];
+const failedTimer = env.timers.filter(t => !t.interval && t.ms === 4000).pop();
+assert.ok(failedTimer, 'direct upgrade timer armed');
+failedTimer.fn();
+assert.equal(failedPC.connectionState, 'closed', 'failed upgrade closed');
+assert.ok(jsonSent('audio_stop').some(m => m.session_id === failedOffer.session_id), 'failed upgrade stopped');
+assert.equal(aliceRows[0].querySelector('.mode-badge').textContent, 'relay', 'relay mode kept');
+assert.equal(aliceRows[0].children[2].querySelectorAll('audio').length, 1, 'relay audio kept');
+assert.ok(env.context.__state.sessions.some(s => s.id === retryOffer.session_id && !s.ended), 'relay session still live');
+assert.equal(env.context.__state.audioUpgrades.size, 0, 'upgrade removed');
 
 console.log('audio_page_test: all assertions passed');

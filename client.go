@@ -211,6 +211,7 @@ func handleWebsocket(from string) {
 			Action    string          `json:"action"`
 			Command   string          `json:"command"`
 			ShotID    string          `json:"shot_id"`
+			MergeID   string          `json:"merge_id"`
 			SDP       string          `json:"sdp"`
 			Candidate json.RawMessage `json:"candidate"`
 		}
@@ -227,7 +228,7 @@ func handleWebsocket(from string) {
 			continue
 		}
 		if strings.HasPrefix(req.Action, "shot_") {
-			shotP2P.handle(req.Action, req.ShotID, req.SDP, req.Candidate)
+			shotP2P.handle(req.Action, req.ShotID, req.MergeID, req.SDP, req.Candidate)
 		}
 	}
 }

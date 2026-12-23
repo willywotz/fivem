@@ -52,11 +52,11 @@ func TestShotP2PSignalingRoundTrip(t *testing.T) {
 	machineC, machineS := wsPair(t)
 	registerShotMachine(t, "m1", machineS)
 
-	if !hub.Handle(browserS, shotSignal{Action: "shot_offer", MachineID: "m1", ShotID: "s1", SDP: "offer-sdp"}) {
+	if !hub.Handle(browserS, shotSignal{Action: "shot_offer", MachineID: "m1", ShotID: "s1", MergeID: "s0", SDP: "offer-sdp"}) {
 		t.Fatal("shot_offer not handled")
 	}
 	offer := readShotSignal(t, machineC)
-	if offer.Action != "shot_offer" || offer.ShotID != "s1" || offer.SDP != "offer-sdp" {
+	if offer.Action != "shot_offer" || offer.ShotID != "s1" || offer.MergeID != "s0" || offer.SDP != "offer-sdp" {
 		t.Fatalf("offer = %+v", offer)
 	}
 	if offer.MachineID != "" {

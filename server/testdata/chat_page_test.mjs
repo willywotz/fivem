@@ -152,7 +152,10 @@ function makeEnv() {
   const fetch = async (url) => {
     fetchCalls.push(url);
     if (String(url).startsWith('/v1/turn-credentials')) {
-      return { ok: true, json: async () => ({ ice_servers: [{ urls: ['stun:stun.example.org'] }] }) };
+      return { ok: true, json: async () => ({ ice_servers: [
+        { urls: ['stun:stun.example.org'] },
+        { urls: ['turn:turn.example.org:3478'], username: 'u', credential: 'c' },
+      ] }) };
     }
     if (String(url).startsWith('/get-status')) {
       return {
@@ -230,6 +233,10 @@ assert.equal($('screenshotBtn').disabled, true, 'no machine yet');
 assert.equal($('shellBtn').disabled, true, 'shell disabled with no machine');
 
 const sendJSON = obj => socket.onmessage({ data: JSON.stringify(obj) });
+const rawSent = () => env.sent.map(m => m.data).filter(d => typeof d === 'string');
+const jsonSent = action => env.sent
+  .map(m => { try { return typeof m.data === 'string' ? JSON.parse(m.data) : null; } catch { return null; } })
+  .filter(d => d && d.action === action);
 const findMachineButton = name => $('machineList').children.find(b => b.textContent.includes(name));
 sendJSON({ action: 'hello', client_id: 'server-1' });
 
@@ -353,10 +360,6 @@ const shotFrameBytes = (header, imageBytes = []) => {
   return out;
 };
 const toArrayBuffer = u8 => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
-const rawSent = () => env.sent.map(m => m.data).filter(d => typeof d === 'string');
-const jsonSent = action => env.sent
-  .map(m => { try { return typeof m.data === 'string' ? JSON.parse(m.data) : null; } catch { return null; } })
-  .filter(d => d && d.action === action);
 
 $('screenshotBtn').click();
 const shotCmd = rawSent().find(d => d.startsWith('screenshot machine_id=m1 shot_id='));
@@ -489,23 +492,49 @@ pcStats = statsFor('relay');
 modeTimer.fn();
 await ticks();
 assert.equal(sourceButtons()[0].querySelector('.mode-badge').textContent, 'relay', 'relay mode shown');
+await ticks();
+await ticks();
+
+// A relayed session tries a direct-only connection in the background.
+const audioUpgradeOffer = jsonSent('audio_offer').pop();
+assert.equal(audioUpgradeOffer.direct, true, 'direct upgrade offer flagged');
+assert.notEqual(audioUpgradeOffer.session_id, offer.session_id, 'upgrade uses its own session');
+assert.equal(audioUpgradeOffer.machine_id, 'm1');
+assert.equal(audioUpgradeOffer.source_id, 'ep1');
+assert.ok(pc.cfg.iceServers.some(s => (s.urls || []).some(u => /^turns?:/i.test(u))), 'initial offer has TURN');
+const upgradeAudioPC = pcInstances[pcInstances.length - 1];
+assert.ok(upgradeAudioPC.cfg.iceServers.every(s => (s.urls || []).every(u => !/^turns?:/i.test(u))), 'direct attempt has no TURN');
+assert.equal(sourceButtons()[0].querySelector('.mode-badge').textContent, 'relay', 'relay stays while upgrade connects');
+sendJSON({ action: 'audio_answer', session_id: audioUpgradeOffer.session_id, sdp: 'direct-answer' });
+await ticks();
+assert.equal(upgradeAudioPC.remoteDescription, true, 'direct upgrade answer applied');
+pcStats = statsFor('host');
+upgradeAudioPC.connectionState = 'connected';
+upgradeAudioPC.onconnectionstatechange();
+await ticks();
+await ticks();
+assert.equal(sourceButtons()[0].querySelector('.mode-badge').textContent, 'direct', 'row switches to direct');
+assert.equal(playerRow.querySelectorAll('audio').length, 1, 'one audio tag after switch');
+assert.equal(pc.connectionState, 'closed', 'relayed pc closed after switch');
+assert.ok(env.context.__state.sessions.length === 1 && env.context.__state.sessions[0].id === audioUpgradeOffer.session_id, 'direct session adopted');
+assert.ok(jsonSent('audio_stop').some(s => s.session_id === offer.session_id), 'relayed session stopped');
 
 // Failure: helper disconnect error ends session state and frees the toggle.
-sendJSON({ action: 'audio_error', session_id: offer.session_id, message: 'helper disconnected' });
+sendJSON({ action: 'audio_error', session_id: audioUpgradeOffer.session_id, message: 'helper disconnected' });
 const stateText = sourceButtons()[0].querySelector('.source-state').textContent;
 assert.ok(stateText.includes('helper disconnected'), 'row 3 shows error state');
 assert.equal(playerRow.querySelectorAll('audio')[0].hidden, true, 'audio tag hidden on failure');
 assert.equal(sourceToggle.textContent, 'Listen', 'failed session allows retry');
 
 // Retry: toggle starts a new session and replaces the failed player.
-const offersBefore = env.sent.filter(m => { try { return JSON.parse(m.data).action === 'audio_offer'; } catch { return false; } }).length;
+const offersBefore = jsonSent('audio_offer').length;
 sourceToggle.click();
 await ticks();
 await ticks();
 assert.equal(sourceToggle.textContent, 'Stop');
 assert.equal(playerRow.querySelectorAll('audio').length, 1, 'one audio tag after retry');
 assert.equal(playerRow.querySelectorAll('audio')[0].hidden, false);
-const offersAfter = env.sent.filter(m => { try { return JSON.parse(m.data).action === 'audio_offer'; } catch { return false; } }).length;
+const offersAfter = jsonSent('audio_offer').length;
 assert.equal(offersAfter, offersBefore + 1, 'new offer sent on retry');
 
 // Stop toggle hides row 3, removes the audio tag, and sends one audio_stop.
@@ -514,8 +543,33 @@ assert.equal(playerRow.hidden, true, 'player row hidden after stop');
 assert.equal(playerRow.querySelectorAll('audio').length, 0, 'audio tag removed');
 assert.equal(sourceToggle.textContent, 'Listen', 'toggle returns to listen');
 assert.equal($('audioStopAll').disabled, true, 'stop all disabled with no sessions');
-const stopCount = env.sent.filter(m => { try { return JSON.parse(m.data).action === 'audio_stop'; } catch { return false; } }).length;
-assert.equal(stopCount, 1, 'one audio_stop sent');
+assert.equal(jsonSent('audio_stop').length, 2, 'one stop for the switch and one for the toggle');
+
+// Failure: a direct upgrade that never connects is dropped; relay keeps playing.
+sourceButtons()[1].querySelectorAll('.source-listen')[0].click();
+await ticks();
+await ticks();
+const relayOnlyOffer = jsonSent('audio_offer').pop();
+const relayOnlyPC = pcInstances[pcInstances.length - 1];
+sendJSON({ action: 'audio_answer', session_id: relayOnlyOffer.session_id, sdp: 'relay-answer' });
+await ticks();
+pcStats = statsFor('relay');
+relayOnlyPC.connectionState = 'connected';
+relayOnlyPC.onconnectionstatechange();
+await ticks();
+await ticks();
+const abandonedOffer = jsonSent('audio_offer').pop();
+assert.equal(abandonedOffer.direct, true, 'second source also tries direct');
+const abandonedPC = pcInstances[pcInstances.length - 1];
+const abandonedTimer = env.timers.filter(t => !t.interval && t.ms === 4000).pop();
+assert.ok(abandonedTimer, 'direct upgrade timer armed');
+abandonedTimer.fn();
+assert.equal(abandonedPC.connectionState, 'closed', 'timed out upgrade closed');
+assert.ok(jsonSent('audio_stop').some(s => s.session_id === abandonedOffer.session_id), 'abandoned upgrade stopped');
+assert.equal(sourceButtons()[1].querySelector('.mode-badge').textContent, 'relay', 'relay session kept');
+assert.ok(env.context.__state.sessions.some(s => s.id === relayOnlyOffer.session_id && !s.ended), 'relay session still live');
+assert.equal(env.context.__state.audioUpgrades.size, 0, 'no upgrade left behind');
+sourceButtons()[1].querySelectorAll('.source-listen')[0].click();
 
 // Screenshot P2P: offer goes out, answer and chunked data channel frames arrive.
 const shotOffersBefore = jsonSent('shot_offer').length;
@@ -571,7 +625,33 @@ socket.onmessage({ data: toArrayBuffer(shotFrameBytes({
 }, new Uint8Array([10, 11, 12]))) });
 const fallbackRow = shotCards().find(c => c.querySelectorAll('figcaption').some(f => f.textContent.includes('Display 0')) && c.querySelector('.shot-mode')?.textContent === 'relay');
 assert.ok(fallbackRow, 'relay fallback row rendered');
-assert.equal(stateShotAttempts(), 0, 'attempt cleaned after relay final');
+assert.ok(!env.context.__state.shotAttempts.has(timeoutOffer.shot_id), 'relay attempt cleaned after final frame');
+
+// A relayed row tries P2P again in the background and replaces itself on success.
+await ticks();
+await ticks();
+const upgradeOffer = jsonSent('shot_offer').pop();
+assert.notEqual(upgradeOffer.shot_id, timeoutOffer.shot_id, 'upgrade uses a fresh shot id');
+assert.equal(upgradeOffer.merge_id, timeoutOffer.shot_id, 'upgrade points at the relayed row');
+const upgradePC = pcInstances[pcInstances.length - 1];
+sendJSON({ action: 'shot_answer', shot_id: upgradeOffer.shot_id, sdp: 'upgrade-answer' });
+await ticks();
+assert.equal(upgradePC.remoteDescription, true, 'upgrade answer applied');
+upgradePC.dc.onopen();
+const upgradeFrame = shotFrameBytes({
+  shot_id: timeoutOffer.shot_id, machine_id: 'm1', hostname: 'host-a', username: 'alice',
+  display_index: 0, display_bounds: { x: 0, y: 0, w: 1920, h: 1080 }, final: true,
+}, new Uint8Array([14, 15, 16]));
+const upgradeStream = new Uint8Array(4 + upgradeFrame.length);
+new DataView(upgradeStream.buffer).setUint32(0, upgradeFrame.length);
+upgradeStream.set(upgradeFrame, 4);
+const rowCountBeforeUpgrade = shotCards().length;
+upgradePC.dc.onmessage({ data: toArrayBuffer(upgradeStream) });
+const lastCard = () => shotCards()[shotCards().length - 1];
+assert.equal(lastCard().querySelector('.shot-mode').textContent, 'p2p', 'row switches to p2p');
+assert.ok(lastCard().querySelectorAll('figcaption').some(f => f.textContent.includes('Display 0')), 'same display kept');
+assert.equal(shotCards().length, rowCountBeforeUpgrade, 'upgrade reuses the relayed row');
+assert.equal(stateShotAttempts(), 0, 'upgrade attempt cleaned after final frame');
 
 // Failure: machine-side shot_error also falls back to the relay.
 const offersBeforeError = jsonSent('shot_offer').length;
@@ -585,7 +665,18 @@ socket.onmessage({ data: toArrayBuffer(shotFrameBytes({
   shot_id: errorOffer.shot_id, machine_id: 'm1', hostname: 'host-a', username: 'alice',
   display_index: 0, display_bounds: { x: 0, y: 0, w: 1920, h: 1080 }, final: true,
 }, new Uint8Array([13]))) });
-assert.equal(stateShotAttempts(), 0, 'attempt cleaned after error fallback');
+await ticks();
+await ticks();
+const retryOffer = jsonSent('shot_offer').pop();
+assert.equal(retryOffer.merge_id, errorOffer.shot_id, 'background p2p tried after error fallback');
+const retryPC = pcInstances[pcInstances.length - 1];
+const retryTimer = env.timers.filter(t => !t.interval && t.ms === 3000).pop();
+assert.ok(retryTimer, 'background upgrade timer armed');
+// A failed background upgrade keeps the relayed row and does not relay again.
+retryTimer.fn();
+assert.equal(retryPC.connectionState, 'closed', 'failed upgrade closed');
+assert.ok(!rawSent().some(d => d === 'screenshot machine_id=m1 shot_id=' + retryOffer.shot_id), 'failed upgrade does not relay again');
+assert.equal(stateShotAttempts(), 0, 'upgrade attempt cleaned after failure');
 
 function stateShotAttempts() {
   return env.context.__state.shotAttempts.size;
