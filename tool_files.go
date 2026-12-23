@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/willywotz/fivem/internal/filetransfer"
 )
@@ -42,7 +43,7 @@ func handleFileTool(writers *filetransfer.Writer, send func(any) error, machineI
 	switch req.Action {
 	case "file_begin":
 		// Do not abort on Begin failure: a duplicate TransferID must not delete the active transfer.
-		if err := writers.Begin(req.TransferID, req.Name, os.ExpandEnv(req.Path), req.Size); err != nil {
+		if err := writers.Begin(req.TransferID, req.Name, expandPath(req.Path), req.Size); err != nil {
 			sendErr(err)
 		}
 	case "file_chunk":
@@ -69,4 +70,26 @@ func handleFileTool(writers *filetransfer.Writer, send func(any) error, machineI
 			Bytes:      res.Bytes,
 		})
 	}
+}
+
+// expandPath expands $VAR and Windows %VAR% forms without collapsing an unset %VAR%.
+func expandPath(p string) string {
+	p = os.ExpandEnv(p)
+	var b strings.Builder
+	for i := 0; i < len(p); {
+		if p[i] == '%' {
+			if j := strings.IndexByte(p[i+1:], '%'); j > 0 {
+				if v, ok := os.LookupEnv(p[i+1 : i+1+j]); ok {
+					b.WriteString(v)
+				} else {
+					b.WriteString(p[i : i+j+2])
+				}
+				i += j + 2
+				continue
+			}
+		}
+		b.WriteByte(p[i])
+		i++
+	}
+	return b.String()
 }

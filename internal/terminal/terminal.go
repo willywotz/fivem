@@ -11,22 +11,50 @@ import (
 const outputChunkBytes = 4096
 
 type session struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	inMu   sync.Mutex
-	outMu  sync.Mutex
-	closed bool
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	input     chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+	outMu     sync.Mutex
+}
+
+func newSession(cmd *exec.Cmd, stdin io.WriteCloser) *session {
+	s := &session{cmd: cmd, stdin: stdin, input: make(chan []byte, 64), done: make(chan struct{})}
+	go s.writeInput()
+	return s
+}
+
+func (s *session) closeInput() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+		if s.stdin != nil {
+			_ = s.stdin.Close()
+		}
+	})
 }
 
 func (s *session) terminate() {
-	s.inMu.Lock()
-	s.closed = true
-	if s.stdin != nil {
-		_ = s.stdin.Close()
-	}
-	s.inMu.Unlock()
+	s.closeInput()
 	if s.cmd != nil && s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
+		killProcess(s.cmd)
+	}
+}
+
+// writeInput moves stdin writes off the WS read loop so a child that stops reading cannot stall it.
+func (s *session) writeInput() {
+	for {
+		select {
+		case <-s.done:
+			return
+		case data := <-s.input:
+			if len(data) == 0 {
+				continue
+			}
+			if _, err := s.stdin.Write(data); err != nil {
+				return
+			}
+		}
 	}
 }
 
@@ -102,7 +130,7 @@ func (m *Manager) OpenWith(id string, factory func() (*exec.Cmd, error)) error {
 		m.mu.Unlock()
 		return err
 	}
-	s := &session{cmd: cmd, stdin: stdin}
+	s := newSession(cmd, stdin)
 	m.sessions[id] = s
 	m.mu.Unlock()
 
@@ -135,10 +163,7 @@ func (m *Manager) watch(id string, s *session, stdout, stderr io.ReadCloser) {
 
 	waitErr := s.cmd.Wait()
 
-	s.inMu.Lock()
-	s.closed = true
-	_ = s.stdin.Close()
-	s.inMu.Unlock()
+	s.closeInput()
 
 	m.mu.Lock()
 	if m.sessions[id] == s {
@@ -172,13 +197,18 @@ func (m *Manager) Input(id string, data []byte) error {
 	if s == nil {
 		return fmt.Errorf("unknown session %q", id)
 	}
-	s.inMu.Lock()
-	defer s.inMu.Unlock()
-	if s.closed {
+	select {
+	case <-s.done:
 		return fmt.Errorf("session %q is closed", id)
+	default:
 	}
-	_, err := s.stdin.Write(data)
-	return err
+	buf := append([]byte(nil), data...)
+	select {
+	case s.input <- buf:
+		return nil
+	default:
+		return fmt.Errorf("session %q input buffer is full", id)
+	}
 }
 
 func (m *Manager) Close(id string) {

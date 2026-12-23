@@ -3,11 +3,15 @@ package filetransfer
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 )
+
+// MaxTransferBytes bounds transfers that declare size 0 (unknown length).
+const MaxTransferBytes = int64(2) << 30
 
 type Result struct {
 	Path  string
@@ -46,6 +50,9 @@ func ResolvePath(name, path, defaultDir string) (string, error) {
 			return "", errors.New("default directory is empty")
 		}
 		return filepath.Join(defaultDir, name), nil
+	}
+	if !filepath.IsAbs(path) && !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, `\`) && !(len(path) >= 2 && path[1] == ':') && defaultDir != "" {
+		path = filepath.Join(defaultDir, path)
 	}
 	if strings.HasSuffix(path, "/") || strings.HasSuffix(path, `\`) {
 		return filepath.Join(path, name), nil
@@ -98,6 +105,10 @@ func (w *Writer) Write(id string, offset int64, data []byte) error {
 		w.abortLocked(id, t)
 		return fmt.Errorf("offset %d does not match written %d", offset, t.written)
 	}
+	if t.written+int64(len(data)) > MaxTransferBytes {
+		w.abortLocked(id, t)
+		return fmt.Errorf("write exceeds max transfer size %d", MaxTransferBytes)
+	}
 	if t.size > 0 && t.written+int64(len(data)) > t.size {
 		w.abortLocked(id, t)
 		return fmt.Errorf("write exceeds declared size %d", t.size)
@@ -132,7 +143,7 @@ func (w *Writer) End(id string) (Result, error) {
 		_ = os.Remove(t.temp)
 		return Result{}, fmt.Errorf("size mismatch: wrote %d of %d bytes", t.written, t.size)
 	}
-	if err := os.Rename(t.temp, t.path); err != nil {
+	if err := replaceFile(t.temp, t.path); err != nil {
 		_ = os.Remove(t.temp)
 		return Result{}, err
 	}
@@ -159,4 +170,39 @@ func (w *Writer) abortLocked(id string, t *transfer) {
 	delete(w.active, id)
 	_ = t.file.Close()
 	_ = os.Remove(t.temp)
+}
+
+// replaceFile prefers rename, then falls back for locked/read-only Windows targets.
+func replaceFile(temp, target string) error {
+	renameErr := os.Rename(temp, target)
+	if renameErr == nil {
+		return nil
+	}
+	if err := copyFile(temp, target); err == nil {
+		_ = os.Remove(temp)
+		return nil
+	}
+	if err := os.Remove(target); err == nil || errors.Is(err, os.ErrNotExist) {
+		if err := os.Rename(temp, target); err == nil {
+			return nil
+		}
+	}
+	return renameErr
+}
+
+func copyFile(from, to string) error {
+	src, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		return err
+	}
+	return dst.Close()
 }

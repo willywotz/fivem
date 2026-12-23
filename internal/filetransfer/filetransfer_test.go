@@ -115,6 +115,10 @@ func TestResolvePathAndBadNames(t *testing.T) {
 	if err != nil || got != filepath.Join(dir, "custom", "out.bin") {
 		t.Fatalf("explicit file = %q err %v", got, err)
 	}
+	got, err = ResolvePath("f.txt", "out.bin", dir)
+	if err != nil || got != filepath.Join(dir, "out.bin") {
+		t.Fatalf("relative file = %q err %v", got, err)
+	}
 
 	for _, bad := range []string{"", ".", "..", "a/b", `a\b`, "../x", "a:b", "C:foo", "a\x00b"} {
 		if _, err := ResolvePath(bad, "", dir); err == nil {
