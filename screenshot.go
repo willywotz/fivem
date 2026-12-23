@@ -10,6 +10,7 @@ import (
 	"image"
 	"log/slog"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/gen2brain/webp"
@@ -17,9 +18,56 @@ import (
 )
 
 const (
-	maxScreenshotSide = 1920
-	screenshotQuality = 70
+	maxScreenshotSide      = 1920
+	screenshotQuality      = 70
+	minScreenshotSide      = 160
+	maxScreenshotSideLimit = 3840
+	minScreenshotQuality   = 10
+	maxScreenshotQuality   = 90
 )
+
+type ShotOptions struct {
+	MaxSide int
+	Quality int
+}
+
+func defaultShotOptions() ShotOptions {
+	return ShotOptions{MaxSide: maxScreenshotSide, Quality: screenshotQuality}
+}
+
+func normalizeShotOptions(opts ShotOptions) ShotOptions {
+	if opts.MaxSide < minScreenshotSide || opts.MaxSide > maxScreenshotSideLimit {
+		opts.MaxSide = maxScreenshotSide
+	}
+	if opts.Quality < minScreenshotQuality || opts.Quality > maxScreenshotQuality {
+		opts.Quality = screenshotQuality
+	}
+	return opts
+}
+
+func shotOptionsFromTokens(tokens []string) ShotOptions {
+	opts := defaultShotOptions()
+	for _, tok := range tokens {
+		if v, ok := strings.CutPrefix(tok, "max_side="); ok {
+			if n, err := strconv.Atoi(v); err == nil && n >= minScreenshotSide && n <= maxScreenshotSideLimit {
+				opts.MaxSide = n
+			}
+		} else if v, ok := strings.CutPrefix(tok, "quality="); ok {
+			if q, err := strconv.Atoi(v); err == nil && q >= minScreenshotQuality && q <= maxScreenshotQuality {
+				opts.Quality = q
+			}
+		}
+	}
+	return opts
+}
+
+func shotOptionsFromCommand(p []byte) ShotOptions {
+	return shotOptionsFromTokens(strings.Fields(string(p)))
+}
+
+func shotOptionsFromArgs(args []string) ShotOptions {
+	return shotOptionsFromTokens(args)
+}
 
 // ShotHeader is the JSON part of every screenshot frame, on the relay and on P2P.
 type ShotHeader struct {
@@ -78,13 +126,19 @@ func shotIDFromCommand(p []byte) string {
 	return ""
 }
 
-// encodeScreenshot scales the image down to the size cap and encodes it as WebP.
+// encodeScreenshot scales the image down to the default cap and encodes it as WebP.
 func encodeScreenshot(img image.Image) (data []byte, w, h int, err error) {
+	return encodeScreenshotWithOptions(img, defaultShotOptions())
+}
+
+// encodeScreenshotWithOptions scales the image down to opts.MaxSide and encodes it as WebP.
+func encodeScreenshotWithOptions(img image.Image, opts ShotOptions) (data []byte, w, h int, err error) {
+	opts = normalizeShotOptions(opts)
 	b := img.Bounds()
 	w, h = b.Dx(), b.Dy()
 	var src image.Image = img
-	if w > maxScreenshotSide || h > maxScreenshotSide {
-		scale := float64(maxScreenshotSide) / float64(max(w, h))
+	if w > opts.MaxSide || h > opts.MaxSide {
+		scale := float64(opts.MaxSide) / float64(max(w, h))
 		nw := int(math.Round(float64(w) * scale))
 		nh := int(math.Round(float64(h) * scale))
 		if nw < 1 {
@@ -99,7 +153,7 @@ func encodeScreenshot(img image.Image) (data []byte, w, h int, err error) {
 		w, h = nw, nh
 	}
 	var buf bytes.Buffer
-	if err := webp.Encode(&buf, src, webp.Options{Quality: screenshotQuality, Method: 4}); err != nil {
+	if err := webp.Encode(&buf, src, webp.Options{Quality: opts.Quality, Method: 4}); err != nil {
 		return nil, 0, 0, err
 	}
 	return buf.Bytes(), w, h, nil

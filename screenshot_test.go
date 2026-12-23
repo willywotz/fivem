@@ -120,3 +120,43 @@ func TestSendShotResultsFrames(t *testing.T) {
 		t.Fatalf("error frame = %+v", h)
 	}
 }
+
+func TestShotOptionsParsing(t *testing.T) {
+	got := shotOptionsFromCommand([]byte("take_screenshot shot_id=s1 max_side=640 quality=45"))
+	if got.MaxSide != 640 || got.Quality != 45 {
+		t.Fatalf("command opts = %+v", got)
+	}
+	// Out-of-range values fall back to defaults.
+	got = shotOptionsFromCommand([]byte("take_screenshot max_side=99 quality=999"))
+	if got.MaxSide != maxScreenshotSide || got.Quality != screenshotQuality {
+		t.Fatalf("out-of-range opts = %+v", got)
+	}
+	got = shotOptionsFromArgs([]string{"fivem.exe", "-screenshot", "max_side=360", "quality=25"})
+	if got.MaxSide != 360 || got.Quality != 25 {
+		t.Fatalf("args opts = %+v", got)
+	}
+}
+
+func TestEncodeScreenshotWithOptions(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
+	for i := range src.Pix {
+		src.Pix[i] = byte(i * 3)
+	}
+	high, w1, h1, err := encodeScreenshotWithOptions(src, ShotOptions{MaxSide: 640, Quality: 80})
+	if err != nil {
+		t.Fatalf("encode high: %v", err)
+	}
+	if w1 != 640 || h1 != 360 {
+		t.Fatalf("size = %dx%d, want 640x360", w1, h1)
+	}
+	low, w2, h2, err := encodeScreenshotWithOptions(src, ShotOptions{MaxSide: 320, Quality: 20})
+	if err != nil {
+		t.Fatalf("encode low: %v", err)
+	}
+	if w2 != 320 || h2 != 180 {
+		t.Fatalf("low size = %dx%d, want 320x180", w2, h2)
+	}
+	if len(low) >= len(high) {
+		t.Fatalf("expected smaller low payload (%d) than high (%d)", len(low), len(high))
+	}
+}

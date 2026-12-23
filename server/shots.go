@@ -19,9 +19,56 @@ type shotSignal struct {
 	MachineID string          `json:"machine_id,omitempty"`
 	ShotID    string          `json:"shot_id,omitempty"`
 	MergeID   string          `json:"merge_id,omitempty"`
+	MaxSide   int             `json:"max_side,omitempty"`
+	Quality   int             `json:"quality,omitempty"`
 	SDP       string          `json:"sdp,omitempty"`
 	Candidate json.RawMessage `json:"candidate,omitempty"`
 	Message   string          `json:"message,omitempty"`
+}
+
+var (
+	wallShotOwnersMu sync.Mutex
+	wallShotOwners   = make(map[string]*wsConn)
+)
+
+func setWallShotOwner(shotID string, c *wsConn) {
+	if shotID == "" || c == nil {
+		return
+	}
+	wallShotOwnersMu.Lock()
+	wallShotOwners[shotID] = c
+	wallShotOwnersMu.Unlock()
+}
+
+func deleteWallShotOwner(shotID string, c *wsConn) {
+	wallShotOwnersMu.Lock()
+	if wallShotOwners[shotID] == c {
+		delete(wallShotOwners, shotID)
+	}
+	wallShotOwnersMu.Unlock()
+}
+
+func takeWallShotOwner(shotID string, final bool) *wsConn {
+	if shotID == "" {
+		return nil
+	}
+	wallShotOwnersMu.Lock()
+	owner := wallShotOwners[shotID]
+	if final && owner != nil {
+		delete(wallShotOwners, shotID)
+	}
+	wallShotOwnersMu.Unlock()
+	return owner
+}
+
+func removeWallShotOwnerConn(c *wsConn) {
+	wallShotOwnersMu.Lock()
+	for id, owner := range wallShotOwners {
+		if owner == c {
+			delete(wallShotOwners, id)
+		}
+	}
+	wallShotOwnersMu.Unlock()
 }
 
 type shotSession struct {
@@ -149,7 +196,7 @@ func parseShotFrame(p []byte) ([]byte, []byte, bool) {
 	return p[shotHeaderPrefix : shotHeaderPrefix+n], p[shotHeaderPrefix+n:], true
 }
 
-// handleShotFrame relays one screenshot frame from an agent to chat browsers.
+// handleShotFrame relays one screenshot frame to its owning wall client or to chat browsers.
 func handleShotFrame(c *wsConn, p []byte) {
 	hdr, _, ok := parseShotFrame(p)
 	if !ok {
@@ -157,6 +204,8 @@ func handleShotFrame(c *wsConn, p []byte) {
 	}
 	var meta struct {
 		MachineID string `json:"machine_id"`
+		ShotID    string `json:"shot_id"`
+		Final     bool   `json:"final"`
 	}
 	if json.Unmarshal(hdr, &meta) != nil || meta.MachineID == "" {
 		return
@@ -165,6 +214,12 @@ func handleShotFrame(c *wsConn, p []byte) {
 	trusted := wsConnectionsMachineID[meta.MachineID] == c
 	wsConnectionsMachineIDMutex.Unlock()
 	if !trusted {
+		return
+	}
+	if owner := takeWallShotOwner(meta.ShotID, meta.Final); owner != nil {
+		if err := owner.WriteMessage(websocket.BinaryMessage, p); err != nil {
+			log.Printf("failed to send wall shot frame: %v", err)
+		}
 		return
 	}
 	wsChannel <- Message{Type: websocket.BinaryMessage, Data: bytes.NewBuffer(p), ChatOnly: true}

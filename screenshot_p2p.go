@@ -71,13 +71,13 @@ func newShotP2PManager(send func(any) error, machineID, hostname, username strin
 	}
 }
 
-func (m *shotP2PManager) handle(action, shotID, mergeID, sdp string, candidate json.RawMessage) {
+func (m *shotP2PManager) handle(action, shotID, mergeID, sdp string, candidate json.RawMessage, opts ShotOptions) {
 	switch action {
 	case "shot_offer":
 		if shotID == "" || sdp == "" {
 			return
 		}
-		go m.startOffer(shotID, mergeID, sdp)
+		go m.startOffer(shotID, mergeID, sdp, opts)
 	case "shot_ice":
 		if shotID == "" || len(candidate) == 0 {
 			return
@@ -163,7 +163,7 @@ func fetchShotICEServers() []webrtc.ICEServer {
 	return ice
 }
 
-func (m *shotP2PManager) startOffer(shotID, mergeID, sdp string) {
+func (m *shotP2PManager) startOffer(shotID, mergeID, sdp string, opts ShotOptions) {
 	ice := fetchShotICEServers()
 	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: ice})
 	if err != nil {
@@ -186,7 +186,7 @@ func (m *shotP2PManager) startOffer(shotID, mergeID, sdp string) {
 	}
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 		dc.OnOpen(func() {
-			go m.sendCapture(headerShotID, dc)
+			go m.sendCapture(headerShotID, dc, opts)
 		})
 	})
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
@@ -247,8 +247,8 @@ func (m *shotP2PManager) startOffer(shotID, mergeID, sdp string) {
 	}
 }
 
-func (m *shotP2PManager) sendCapture(shotID string, dc *webrtc.DataChannel) {
-	results, err := CaptureScreenshot()
+func (m *shotP2PManager) sendCapture(shotID string, dc *webrtc.DataChannel, opts ShotOptions) {
+	results, err := CaptureScreenshotWithOptions(opts)
 	if err != nil {
 		slog.Error("failed to capture screenshot", "err", err)
 	}

@@ -56,7 +56,7 @@ func isBroadcastTarget(browser bool, page string, msg Message) bool {
 	if !browser {
 		return false
 	}
-	return !(msg.ChatOnly && page == "audio")
+	return !(msg.ChatOnly && (page == "audio" || page == "wall"))
 }
 
 func serveStaticHTML(w http.ResponseWriter, name string) {
@@ -87,20 +87,25 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 		wsConnectionsMutex.Unlock()
 		audioRelay.Disconnect(c)
 		shotRelay.Disconnect(c)
+		removeWallShotOwnerConn(c)
+		closeBrowserTermSessions(c)
 		if browser {
 			audioRelay.removeBrowser(c)
 		}
 		wsConnectionsMachineIDMutex.Lock()
-		removed := false
+		var removedIDs []string
 		for id, conn := range wsConnectionsMachineID {
 			if conn == c {
 				delete(wsConnectionsMachineID, id)
 				delete(wsMachineInfo, id)
-				removed = true
+				removedIDs = append(removedIDs, id)
 			}
 		}
 		wsConnectionsMachineIDMutex.Unlock()
-		if removed {
+		for _, id := range removedIDs {
+			clearMachineTermSessions(id)
+		}
+		if len(removedIDs) > 0 {
 			broadcastRegisteredMachines()
 		}
 		_ = c.Close()
@@ -184,6 +189,9 @@ func handleText(c *wsConn, p []byte) {
 	}
 	var shot shotSignal
 	if err := json.Unmarshal(p, &shot); err == nil && shotRelay.Handle(c, shot) {
+		return
+	}
+	if handleToolMessage(c, p) {
 		return
 	}
 
@@ -406,11 +414,39 @@ func validShotID(id string) bool {
 	return true
 }
 
-func takeScreenshotPayload(shotID string) []byte {
-	if shotID == "" {
-		return []byte("take_screenshot")
+func shotIntArg(parts []string, prefix string, minVal, maxVal int) int {
+	for _, part := range parts {
+		if raw, ok := strings.CutPrefix(part, prefix); ok {
+			if n, err := strconv.Atoi(raw); err == nil && n >= minVal && n <= maxVal {
+				return n
+			}
+		}
 	}
-	return []byte("take_screenshot shot_id=" + shotID)
+	return 0
+}
+
+func takeScreenshotPayload(shotID string, maxSide, quality int) []byte {
+	var b strings.Builder
+	b.WriteString("take_screenshot")
+	if shotID != "" {
+		b.WriteString(" shot_id=")
+		b.WriteString(shotID)
+	}
+	if maxSide > 0 {
+		b.WriteString(" max_side=")
+		b.WriteString(strconv.Itoa(maxSide))
+	}
+	if quality > 0 {
+		b.WriteString(" quality=")
+		b.WriteString(strconv.Itoa(quality))
+	}
+	return []byte(b.String())
+}
+
+func isWallConn(c *wsConn) bool {
+	wsConnectionsMutex.Lock()
+	defer wsConnectionsMutex.Unlock()
+	return wsConnPages[c] == "wall"
 }
 
 func handleScreenshotCommand(c *wsConn, p []byte) {
@@ -420,8 +456,14 @@ func handleScreenshotCommand(c *wsConn, p []byte) {
 		return
 	}
 	shotID := shotIDArg(parts)
-	payload := takeScreenshotPayload(shotID)
+	maxSide := shotIntArg(parts, "max_side=", 160, 3840)
+	quality := shotIntArg(parts, "quality=", 10, 90)
+	payload := takeScreenshotPayload(shotID, maxSide, quality)
+	wallOwner := isWallConn(c) && shotID != ""
 	if strings.HasPrefix(parts[1], "all") {
+		if wallOwner {
+			setWallShotOwner(shotID, c)
+		}
 		wsConnectionsMachineIDMutex.Lock()
 		for machineID, targetConn := range wsConnectionsMachineID {
 			if err := targetConn.WriteMessage(websocket.TextMessage, payload); err != nil {
@@ -447,7 +489,14 @@ func handleScreenshotCommand(c *wsConn, p []byte) {
 			writeCommandResult(c, targetMachineID, false, "Machine ID not found")
 			return
 		}
+		// Record wall ownership before writing so an immediate reply cannot race ahead of registration.
+		if wallOwner {
+			setWallShotOwner(shotID, c)
+		}
 		if err := targetConn.WriteMessage(websocket.TextMessage, payload); err != nil {
+			if wallOwner {
+				deleteWallShotOwner(shotID, c)
+			}
 			log.Printf("Error sending screenshot command to machine ID %s: %v", targetMachineID, err)
 			writeCommandResult(c, targetMachineID, false, "Failed to send screenshot command")
 			return
@@ -533,6 +582,9 @@ func main() {
 	})
 	http.HandleFunc("/audio", func(w http.ResponseWriter, r *http.Request) {
 		serveStaticHTML(w, "static/audio.html")
+	})
+	http.HandleFunc("/wall", func(w http.ResponseWriter, r *http.Request) {
+		serveStaticHTML(w, "static/wall.html")
 	})
 
 	go func() {

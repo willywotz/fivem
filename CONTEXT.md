@@ -76,3 +76,10 @@ the input devices once, then pins the selected volume every 100 ms. It treats th
 `S_FALSE` and `RPC_E_CHANGED_MODE` results from `CoInitializeEx` as success,
 because the thread may already have a COM apartment. A failed volume apply shows
 as an inline "Apply error" line in the window.
+
+## Pre-login reconnect
+
+The agent reconnects before any user signs in because the `FiveMTools` Windows
+service starts automatically at boot (`StartAutomatic`), and `handleWebsocket`
+runs an outbound WebSocket retry loop with exponential backoff (1s to 30s) until
+the server is reachable. Backoff resets once dial and registration succeed.

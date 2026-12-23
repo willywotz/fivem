@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>fivem tools - live wall</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+    color-scheme: dark;
+    --bg: #0F172A;
+    --bg-deep: #0B1220;
+    --panel: #111A2E;
+    --card: #1B2336;
+    --muted: #272F42;
+    --border: #334155;
+    --border-strong: #475569;
+    --text: #F8FAFC;
+    --text-muted: #94A3B8;
+    --green: #22C55E;
+    --red: #EF4444;
+    --amber: #F59E0B;
+    --accent: #38BDF8;
+    --on-accent: #0B1220;
+    --radius: 12px;
+    --radius-sm: 10px;
+    --font: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body {
+    background: var(--bg-deep);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+}
+button, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid #FFFFFF; outline-offset: 2px; }
+.page { min-height: 100dvh; display: flex; flex-direction: column; background: var(--bg); }
+.top {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px;
+    padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+}
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand-icon {
+    width: 36px; height: 36px; border-radius: var(--radius-sm);
+    display: grid; place-items: center;
+    background: var(--card); border: 1px solid var(--border); color: var(--accent);
+}
+.brand h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.01em; }
+.brand p { margin: 0; font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.mode-select {
+    min-height: 36px; padding: 0 10px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border); background: var(--card); color: var(--text);
+    font-size: 13px; font-weight: 600;
+}
+.mode-info { font-size: 12px; color: var(--text-muted); }
+.page-nav { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.page-link {
+    display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px;
+    border-radius: var(--radius-sm); border: 1px solid var(--border);
+    background: var(--card); color: var(--text-muted); font-size: 13px; font-weight: 600;
+    text-decoration: none;
+}
+.page-link:hover { color: var(--text); border-color: var(--border-strong); }
+.page-link.active { color: var(--accent); border-color: var(--accent); background: var(--muted); }
+.badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 600; border: 1px solid var(--border);
+    background: var(--card); color: var(--text-muted);
+}
+.badge.connected, .badge.online, .badge.active { color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
+.badge.disconnected, .badge.offline { color: #FCA5A5; border-color: rgba(239, 68, 68, 0.4); }
+.badge.reconnecting, .badge.away, .badge.frozen { color: #FCD34D; border-color: rgba(245, 158, 11, 0.4); }
+.badge.idle { color: var(--text-muted); border-color: var(--border); }
+.content { flex: 1 1 auto; width: 100%; padding: 18px 20px; display: flex; flex-direction: column; gap: 16px; }
+.empty-note {
+    margin: 24px auto; padding: 20px 24px; border-radius: var(--radius);
+    background: var(--panel); border: 1px solid var(--border); color: var(--text-muted);
+    font-size: 14px; text-align: center;
+}
+.empty-note[hidden] { display: none; }
+.wall-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+    gap: 14px;
+}
+.wall-tile {
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 12px; border-radius: var(--radius);
+    background: var(--panel); border: 1px solid var(--border);
+}
+.wall-tile.offline { opacity: 0.72; border-color: rgba(239, 68, 68, 0.35); }
+.wall-tile.frozen { border-color: rgba(245, 158, 11, 0.65); }
+.tile-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.tile-name { font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+.tile-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.tile-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.tile-monitors { display: flex; flex-wrap: wrap; gap: 6px; }
+.monitor-btn {
+    padding: 3px 9px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--card); color: var(--text-muted);
+    font-size: 12px; font-weight: 600;
+}
+.monitor-btn:hover { color: var(--text); border-color: var(--border-strong); }
+.monitor-btn.active { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.tile-shots { display: flex; gap: 6px; min-height: 160px; align-items: center; justify-content: center; background: var(--bg-deep); border-radius: 8px; padding: 4px; overflow: hidden; }
+.wall-shot { flex: 1 1 0; min-width: 0; width: 100%; max-height: 280px; object-fit: contain; border-radius: 6px; background: #000; }
+.shot-placeholder { font-size: 12px; color: var(--text-muted); padding: 24px 8px; }
+.tile-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-muted); }
+.tile-meta a { color: var(--accent); text-decoration: none; font-weight: 600; }
+.tile-meta a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">W</div>
+      <div>
+        <h1>fivem tools</h1>
+        <p>Live wall · View-only</p>
+      </div>
+    </div>
+    <div class="controls">
+      <span id="wallStatus" class="badge disconnected">Disconnected</span>
+      <select id="wallMode" class="mode-select" aria-label="Wall quality mode">
+        <option value="auto" selected>Auto</option>
+        <option value="high">High</option>
+        <option value="low">Low</option>
+      </select>
+      <span id="wallModeInfo" class="mode-info">Auto (640px, q45, 3s)</span>
+    </div>
+    <nav class="page-nav" aria-label="Pages">
+      <a class="page-link" href="/chat">Chat</a>
+      <a class="page-link" href="/audio">Audio</a>
+      <a class="page-link active" href="/wall">Wall</a>
+    </nav>
+  </header>
+  <main class="content">
+    <p id="wallEmpty" class="empty-note">No machines seen yet. Waiting for registered agents.</p>
+    <section id="wallGrid" class="wall-grid" aria-label="Machine wall"></section>
+  </main>
+</div>
+<script>
+const LEVELS = [
+  { maxSide: 640, quality: 45, intervalMs: 3000, label: 'High' },
+  { maxSide: 480, quality: 35, intervalMs: 5000, label: 'Medium' },
+  { maxSide: 360, quality: 25, intervalMs: 8000, label: 'Low' },
+];
+const REQUEST_TIMEOUT_MS = 8000;
+const STATUS_STALE_MS = 15 * 60 * 1000;
+const DOWNGRADE_BYTES = 250 * 1024;
+const DOWNGRADE_LATENCY_MS = 3500;
+const UPGRADE_BYTES = 60 * 1024;
+const UPGRADE_LATENCY_MS = 1500;
+const UPGRADE_STREAK = 5;
+
+const state = {
+  ws: null,
+  reconnectDelay: 1000,
+  mode: 'auto',
+  autoLevel: 0,
+  recentSamples: [],
+  goodStreak: 0,
+  machines: new Map(),
+  shotIndex: new Map(),
+};
+
+const wallStatus = document.getElementById('wallStatus');
+const wallMode = document.getElementById('wallMode');
+const wallModeInfo = document.getElementById('wallModeInfo');
+const wallEmpty = document.getElementById('wallEmpty');
+const wallGrid = document.getElementById('wallGrid');
+
+function currentConfig() {
+  if (state.mode === 'high') return LEVELS[0];
+  if (state.mode === 'low') return LEVELS[2];
+  return LEVELS[state.autoLevel] || LEVELS[0];
+}
+
+function updateModeInfo() {
+  const cfg = currentConfig();
+  const modeName = state.mode === 'auto' ? 'Auto' : (state.mode === 'high' ? 'High' : 'Low');
+  wallModeInfo.textContent = modeName + ' (' + cfg.maxSide + 'px, q' + cfg.quality + ', ' + (cfg.intervalMs / 1000) + 's)';
+}
+
+function setConnectionStatus(cls, text) {
+  wallStatus.className = 'badge ' + cls;
+  wallStatus.textContent = text;
+}
+
+function newShotId() {
+  const bytes = new Uint8Array(6);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return 'w-' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function fnv1a(bytes) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function ensureMachine(id, info) {
+  let m = state.machines.get(id);
+  if (!m) {
+    m = {
+      machineId: id,
+      hostname: '',
+      username: '',
+      online: false,
+      statusText: '',
+      statusTime: 0,
+      selectedDisplay: 'all',
+      displays: new Map(),
+      inFlight: null,
+      nextPollAt: 0,
+      lastUpdate: 0,
+      tileEl: null,
+    };
+    state.machines.set(id, m);
+  }
+  if (info) {
+    if (info.hostname) m.hostname = info.hostname;
+    if (info.username) m.username = info.username;
+  }
+  return m;
+}
+
+function displayName(m) {
+  const host = m.username && m.hostname ? (m.username + '@' + m.hostname) : (m.hostname || m.username || '');
+  return host ? (host + ' ' + m.machineId) : m.machineId;
+}
+
+function activityBadge(m, now) {
+  if (!m.statusTime || (now - m.statusTime) > STATUS_STALE_MS) {
+    return { cls: 'idle', text: 'Idle' };
+  }
+  if (m.statusText === 'active') return { cls: 'active', text: 'Active' };
+  if (m.statusText === 'away') return { cls: 'away', text: 'Away' };
+  return { cls: 'idle', text: 'Idle' };
+}
+
+function isMachineFrozen(m) {
+  for (const d of m.displays.values()) {
+    if (d.frozen) return true;
+  }
+  return false;
+}
+
+function formatTime(ms) {
+  if (!ms) return 'No frame yet';
+  const d = new Date(ms);
+  return 'Updated ' + d.toISOString().slice(11, 19);
+}
+
+function renderTile(m) {
+  const now = Date.now();
+  const frozen = isMachineFrozen(m);
+  let tile = m.tileEl;
+  if (!tile) {
+    tile = document.createElement('article');
+    m.tileEl = tile;
+    wallGrid.appendChild(tile);
+  }
+  tile.className = 'wall-tile' + (m.online ? '' : ' offline') + (frozen ? ' frozen' : '');
+  tile.innerHTML = '';
+
+  const head = document.createElement('div');
+  head.className = 'tile-head';
+  const nameEl = document.createElement('div');
+  nameEl.className = 'tile-name';
+  nameEl.textContent = displayName(m);
+  const badges = document.createElement('div');
+  badges.className = 'tile-badges';
+
+  const connBadge = document.createElement('span');
+  connBadge.className = 'badge ' + (m.online ? 'online' : 'offline');
+  connBadge.textContent = m.online ? 'Online' : 'Offline';
+  badges.appendChild(connBadge);
+
+  const act = activityBadge(m, now);
+  const actBadge = document.createElement('span');
+  actBadge.className = 'badge ' + act.cls;
+  actBadge.textContent = act.text;
+  badges.appendChild(actBadge);
+
+  if (frozen) {
+    const frBadge = document.createElement('span');
+    frBadge.className = 'badge frozen';
+    frBadge.textContent = 'Frozen';
+    badges.appendChild(frBadge);
+  }
+  head.appendChild(nameEl);
+  head.appendChild(badges);
+  tile.appendChild(head);
+
+  const displayKeys = Array.from(m.displays.keys()).sort((a, b) => a - b);
+  if (m.selectedDisplay !== 'all' && !m.displays.has(m.selectedDisplay)) {
+    m.selectedDisplay = 'all';
+  }
+  if (displayKeys.length > 0) {
+    const controls = document.createElement('div');
+    controls.className = 'tile-controls';
+    const monRow = document.createElement('div');
+    monRow.className = 'tile-monitors';
+
+    const bothBtn = document.createElement('button');
+    bothBtn.type = 'button';
+    bothBtn.className = 'monitor-btn' + (m.selectedDisplay === 'all' ? ' active' : '');
+    bothBtn.textContent = 'Both';
+    bothBtn.addEventListener('click', () => {
+      m.selectedDisplay = 'all';
+      renderTile(m);
+    });
+    monRow.appendChild(bothBtn);
+
+    for (const idx of displayKeys) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'monitor-btn' + (m.selectedDisplay === idx ? ' active' : '');
+      btn.textContent = 'Monitor ' + (idx + 1);
+      btn.addEventListener('click', () => {
+        m.selectedDisplay = idx;
+        renderTile(m);
+      });
+      monRow.appendChild(btn);
+    }
+    controls.appendChild(monRow);
+    tile.appendChild(controls);
+  }
+
+  const shots = document.createElement('div');
+  shots.className = 'tile-shots';
+  const visibleKeys = m.selectedDisplay === 'all' ? displayKeys : displayKeys.filter(k => k === m.selectedDisplay);
+  if (visibleKeys.length === 0) {
+    const ph = document.createElement('span');
+    ph.className = 'shot-placeholder';
+    ph.textContent = m.online ? 'Waiting for screenshot...' : 'Machine offline';
+    shots.appendChild(ph);
+  } else {
+    for (const idx of visibleKeys) {
+      const d = m.displays.get(idx);
+      const img = document.createElement('img');
+      img.className = 'wall-shot';
+      img.setAttribute('alt', displayName(m) + ' monitor ' + (idx + 1));
+      img.setAttribute('src', d.url || '');
+      img.src = d.url || '';
+      shots.appendChild(img);
+    }
+  }
+  tile.appendChild(shots);
+
+  const meta = document.createElement('div');
+  meta.className = 'tile-meta';
+  const updated = document.createElement('span');
+  updated.textContent = formatTime(m.lastUpdate);
+  const link = document.createElement('a');
+  link.setAttribute('href', '/chat?machine=' + encodeURIComponent(m.machineId));
+  link.textContent = 'Open chat';
+  meta.appendChild(updated);
+  meta.appendChild(link);
+  tile.appendChild(meta);
+}
+
+function renderAll() {
+  wallEmpty.hidden = state.machines.size > 0;
+  for (const m of state.machines.values()) {
+    renderTile(m);
+  }
+}
+
+function recordAutoSample(bytes, latencyMs) {
+  if (state.mode !== 'auto') return;
+  state.recentSamples.push({ bytes, latencyMs });
+  if (state.recentSamples.length > 3) state.recentSamples.shift();
+
+  if (state.recentSamples.length >= 3) {
+    let totalBytes = 0;
+    let totalLatency = 0;
+    for (const s of state.recentSamples) {
+      totalBytes += s.bytes;
+      totalLatency += s.latencyMs;
+    }
+    const avgBytes = totalBytes / state.recentSamples.length;
+    const avgLatency = totalLatency / state.recentSamples.length;
+    if (avgBytes > DOWNGRADE_BYTES || avgLatency > DOWNGRADE_LATENCY_MS) {
+      // Reset streak even at the lowest level so stale good samples cannot trigger an upgrade.
+      state.goodStreak = 0;
+      if (state.autoLevel < LEVELS.length - 1) {
+        state.autoLevel++;
+        state.recentSamples = [];
+        updateModeInfo();
+      }
+      return;
+    }
+  }
+
+  if (state.autoLevel > 0) {
+    if (bytes < UPGRADE_BYTES && latencyMs < UPGRADE_LATENCY_MS) {
+      state.goodStreak++;
+      if (state.goodStreak >= UPGRADE_STREAK) {
+        state.autoLevel--;
+        state.goodStreak = 0;
+        state.recentSamples = [];
+        updateModeInfo();
+      }
+    } else {
+      state.goodStreak = 0;
+    }
+  }
+}
+
+function recordAutoTimeout() {
+  if (state.mode !== 'auto') return;
+  if (state.autoLevel < LEVELS.length - 1) {
+    state.autoLevel++;
+    state.recentSamples = [];
+    state.goodStreak = 0;
+    updateModeInfo();
+  }
+}
+
+function pollTick() {
+  const now = Date.now();
+  const cfg = currentConfig();
+  for (const m of state.machines.values()) {
+    if (m.inFlight && (now - m.inFlight.sentAt) >= REQUEST_TIMEOUT_MS) {
+      state.shotIndex.delete(m.inFlight.shotId);
+      m.inFlight = null;
+      m.nextPollAt = now + cfg.intervalMs;
+      recordAutoTimeout();
+    }
+    if (!m.online || m.inFlight || now < m.nextPollAt) continue;
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) continue;
+
+    const shotId = newShotId();
+    m.inFlight = { shotId, sentAt: now };
+    state.shotIndex.set(shotId, { machineId: m.machineId, sentAt: now, bytes: 0, frames: 0, seenDisplays: new Set() });
+    const cmd = 'screenshot machine_id=' + m.machineId + ' shot_id=' + shotId + ' max_side=' + cfg.maxSide + ' quality=' + cfg.quality;
+    state.ws.send(cmd);
+  }
+}
+
+function applyRegisteredMachines(list) {
+  const onlineIds = new Set();
+  for (const item of list || []) {
+    if (!item || !item.machine_id) continue;
+    onlineIds.add(item.machine_id);
+    const m = ensureMachine(item.machine_id, item);
+    m.online = true;
+  }
+  for (const m of state.machines.values()) {
+    if (!onlineIds.has(m.machineId)) {
+      m.online = false;
+      if (m.inFlight) {
+        state.shotIndex.delete(m.inFlight.shotId);
+        m.inFlight = null;
+      }
+    }
+  }
+  renderAll();
+  pollTick();
+}
+
+function mergeStatusItems(items) {
+  let changed = false;
+  for (const item of items || []) {
+    if (!item || !item.machine_id) continue;
+    const ts = item.time ? Date.parse(item.time) : 0;
+    const m = ensureMachine(item.machine_id, item);
+    if (!m.statusTime || ts >= m.statusTime) {
+      m.statusTime = ts || Date.now();
+      m.statusText = item.status || '';
+      changed = true;
+    }
+  }
+  if (changed) renderAll();
+}
+
+async function fetchStatus() {
+  try {
+    const resp = await fetch('/get-status');
+    if (!resp || !resp.ok) return;
+    const data = await resp.json();
+    if (data && Array.isArray(data.items)) {
+      mergeStatusItems(data.items);
+    }
+  } catch (_) {}
+}
+
+function handleBinaryFrame(raw) {
+  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  if (bytes.length < 2) return;
+  const hdrLen = (bytes[0] << 8) | bytes[1];
+  if (hdrLen === 0 || 2 + hdrLen > bytes.length) return;
+
+  let hdr;
+  try {
+    const txt = new TextDecoder().decode(bytes.subarray(2, 2 + hdrLen));
+    hdr = JSON.parse(txt);
+  } catch (_) {
+    return;
+  }
+  if (!hdr || !hdr.shot_id) return;
+  const pending = state.shotIndex.get(hdr.shot_id);
+  if (!pending) return;
+
+  const m = state.machines.get(pending.machineId);
+  if (!m) return;
+
+  const now = Date.now();
+  const imgBytes = bytes.subarray(2 + hdrLen);
+  if (!hdr.error && imgBytes.length > 0) {
+    const idx = typeof hdr.display_index === 'number' ? hdr.display_index : 0;
+    let disp = m.displays.get(idx);
+    if (!disp) {
+      disp = { url: '', lastHash: null, sameCount: 0, frozen: false };
+      m.displays.set(idx, disp);
+    }
+    const h = fnv1a(imgBytes);
+    if (disp.lastHash === h) {
+      disp.sameCount++;
+    } else {
+      disp.lastHash = h;
+      disp.sameCount = 1;
+    }
+    disp.frozen = disp.sameCount >= 3;
+    if (disp.url && typeof URL !== 'undefined' && URL.revokeObjectURL) {
+      URL.revokeObjectURL(disp.url);
+    }
+    disp.url = URL.createObjectURL(new Blob([imgBytes], { type: 'image/webp' }));
+    m.lastUpdate = now;
+    pending.bytes += imgBytes.length;
+    pending.frames++;
+    pending.seenDisplays.add(idx);
+  }
+
+  if (hdr.final) {
+    // Prune displays missing from the latest completed shot so stale frozen state cannot stick.
+    if (pending.seenDisplays.size > 0) {
+      for (const [idx, disp] of m.displays) {
+        if (!pending.seenDisplays.has(idx)) {
+          if (disp.url && typeof URL !== 'undefined' && URL.revokeObjectURL) {
+            URL.revokeObjectURL(disp.url);
+          }
+          m.displays.delete(idx);
+        }
+      }
+    }
+    if (pending.frames > 0) {
+      recordAutoSample(pending.bytes, Math.max(0, now - pending.sentAt));
+    }
+    state.shotIndex.delete(hdr.shot_id);
+    if (m.inFlight && m.inFlight.shotId === hdr.shot_id) {
+      m.inFlight = null;
+    }
+    m.nextPollAt = now + currentConfig().intervalMs;
+  }
+  renderTile(m);
+}
+
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(proto + '//' + location.host + '/ws?b=true&page=wall');
+  ws.binaryType = 'arraybuffer';
+  state.ws = ws;
+
+  ws.onopen = () => {
+    state.reconnectDelay = 1000;
+    setConnectionStatus('connected', 'Connected');
+    pollTick();
+  };
+  ws.onmessage = (ev) => {
+    if (typeof ev.data !== 'string') {
+      handleBinaryFrame(ev.data);
+      return;
+    }
+    let msg;
+    try {
+      msg = JSON.parse(ev.data);
+    } catch (_) {
+      return;
+    }
+    if (!msg) return;
+    if (msg.action === 'registered_machines') {
+      applyRegisteredMachines(msg.machines);
+    } else if (msg.action === 'command_result' && msg.ok === false && msg.machine_id) {
+      const m = state.machines.get(msg.machine_id);
+      if (m && m.inFlight) {
+        state.shotIndex.delete(m.inFlight.shotId);
+        m.inFlight = null;
+        m.nextPollAt = Date.now() + currentConfig().intervalMs;
+      }
+    } else if (!msg.action && msg.machine_id && msg.status) {
+      mergeStatusItems([msg]);
+    }
+  };
+  ws.onclose = () => {
+    setConnectionStatus('reconnecting', 'Reconnecting');
+    for (const m of state.machines.values()) {
+      m.inFlight = null;
+    }
+    state.shotIndex.clear();
+    const delay = state.reconnectDelay;
+    state.reconnectDelay = Math.min(30000, state.reconnectDelay * 2);
+    setTimeout(connectWS, delay);
+  };
+  ws.onerror = () => {
+    setConnectionStatus('disconnected', 'Disconnected');
+  };
+}
+
+wallMode.addEventListener('change', () => {
+  state.mode = wallMode.value || 'auto';
+  if (state.mode === 'auto') {
+    state.autoLevel = 0;
+    state.recentSamples = [];
+    state.goodStreak = 0;
+  }
+  updateModeInfo();
+  for (const m of state.machines.values()) {
+    m.nextPollAt = 0;
+  }
+  pollTick();
+});
+
+updateModeInfo();
+renderAll();
+connectWS();
+fetchStatus();
+setInterval(fetchStatus, 30000);
+setInterval(pollTick, 500);
+</script>
+</body>
+</html>

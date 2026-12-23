@@ -206,7 +206,8 @@ func forceTakeScreenshot() {
 	}
 	defer func() { _ = f.Close() }()
 
-	results, err := CaptureScreenshot()
+	opts := shotOptionsFromArgs(os.Args)
+	results, err := CaptureScreenshotWithOptions(opts)
 	if err != nil {
 		slog.Error("failed to capture screenshot", "err", err)
 		return

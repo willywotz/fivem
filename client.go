@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,8 @@ import (
 	"github.com/moutend/go-hook/pkg/keyboard"
 	"github.com/moutend/go-hook/pkg/mouse"
 	"github.com/moutend/go-hook/pkg/types"
+	"github.com/willywotz/fivem/internal/backoff"
+	"github.com/willywotz/fivem/internal/filetransfer"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
@@ -122,14 +125,46 @@ func UpdateClientStatus(cmd *UpdateClientStatusCommand) {
 	}
 }
 
+type wsRequest struct {
+	Action     string          `json:"action"`
+	Command    string          `json:"command"`
+	ShotID     string          `json:"shot_id"`
+	MergeID    string          `json:"merge_id"`
+	SDP        string          `json:"sdp"`
+	Candidate  json.RawMessage `json:"candidate"`
+	MaxSide    int             `json:"max_side"`
+	Quality    int             `json:"quality"`
+	TransferID string          `json:"transfer_id"`
+	Name       string          `json:"name"`
+	Path       string          `json:"path"`
+	Size       int64           `json:"size"`
+	Offset     int64           `json:"offset"`
+	Data       string          `json:"data"`
+	RequestID  string          `json:"request_id"`
+	SessionID  string          `json:"session_id"`
+	Shell      string          `json:"shell"`
+	Op         string          `json:"op"`
+	PID        int             `json:"pid"`
+}
+
 func handleWebsocket(from string) {
+	const maxBackoff = 30 * time.Second
+	var delay time.Duration
+	for {
+		if err := runWebsocketSession(from, func() { delay = 0 }); err != nil {
+			slog.Error("websocket session ended", "err", err)
+		}
+		delay = backoff.Next(delay, maxBackoff)
+		time.Sleep(delay)
+	}
+}
+
+func runWebsocketSession(from string, onRegistered func()) (retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("websocket handler panicked", "recover", r)
+			retErr = fmt.Errorf("panic: %v", r)
 		}
-
-		time.Sleep(5 * time.Second)
-		handleWebsocket(from)
 	}()
 
 	u := url.URL{Scheme: "wss", Host: "fivem-tools.willywotz.com", Path: "/ws"}
@@ -142,8 +177,7 @@ func handleWebsocket(from string) {
 
 	conn, _, err := dialer.Dial(u.String(), nil)
 	if err != nil {
-		slog.Error("failed to connect to WebSocket", "err", err)
-		return
+		return fmt.Errorf("failed to connect to WebSocket: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
 
@@ -169,23 +203,33 @@ func handleWebsocket(from string) {
 	localHostname, _ := os.Hostname()
 	localUsername, _ := os.LookupEnv("USERNAME")
 
-	_ = sendJSON(map[string]string{
+	if err := sendJSON(map[string]string{
 		"action":     "register",
 		"machine_id": localMachineID,
 		"hostname":   localHostname,
 		"username":   localUsername,
 		"from":       from,
-	})
+	}); err != nil {
+		return fmt.Errorf("failed to register machine: %w", err)
+	}
+	if onRegistered != nil {
+		onRegistered()
+	}
 	slog.Info("registered machine", "machine_id", localMachineID, "hostname", localHostname, "username", localUsername)
 
 	shotP2P := newShotP2PManager(sendJSON, localMachineID, localHostname, localUsername)
 	defer shotP2P.closeAll()
 
+	fileWriters := filetransfer.NewWriter(defaultFileDir())
+	defer fileWriters.CloseAll()
+
+	termMgr := newToolTerminal(sendJSON, localMachineID)
+	defer termMgr.CloseAll()
+
 	for {
 		messageType, p, err := conn.ReadMessage()
 		if err != nil {
-			slog.Error("failed to read message from WebSocket", "err", err)
-			break
+			return fmt.Errorf("failed to read message from WebSocket: %w", err)
 		}
 
 		if messageType != websocket.TextMessage || len(p) == 0 {
@@ -196,41 +240,55 @@ func handleWebsocket(from string) {
 			if shotID == "" {
 				shotID = newShotID()
 			}
-			slog.Info("taking screenshot", "shot_id", shotID)
-			go func(shotID string) {
-				results, err := CaptureScreenshot()
+			opts := shotOptionsFromCommand(p)
+			slog.Info("taking screenshot", "shot_id", shotID, "max_side", opts.MaxSide, "quality", opts.Quality)
+			go func(shotID string, opts ShotOptions) {
+				results, err := CaptureScreenshotWithOptions(opts)
 				if err != nil {
 					slog.Error("failed to capture screenshot", "err", err)
 				}
 				sendShotResults(sendBinary, shotID, localMachineID, localHostname, localUsername, results, err)
-			}(shotID)
+			}(shotID, opts)
 			continue
 		}
 
-		var req struct {
-			Action    string          `json:"action"`
-			Command   string          `json:"command"`
-			ShotID    string          `json:"shot_id"`
-			MergeID   string          `json:"merge_id"`
-			SDP       string          `json:"sdp"`
-			Candidate json.RawMessage `json:"candidate"`
-		}
+		var req wsRequest
 		if json.Unmarshal(p, &req) != nil {
 			continue
 		}
-		if req.Action == "shell" && strings.TrimSpace(req.Command) != "" {
-			go func(command string) {
-				result := runShellCommand(localMachineID, command)
-				if err := sendJSON(result); err != nil {
-					slog.Error("failed to send shell results", "err", err)
-				}
-			}(req.Command)
-			continue
-		}
-		if strings.HasPrefix(req.Action, "shot_") {
-			shotP2P.handle(req.Action, req.ShotID, req.MergeID, req.SDP, req.Candidate)
+		switch req.Action {
+		case "shell":
+			if strings.TrimSpace(req.Command) != "" {
+				go func(command string) {
+					result := runShellCommand(localMachineID, command)
+					if err := sendJSON(result); err != nil {
+						slog.Error("failed to send shell results", "err", err)
+					}
+				}(req.Command)
+			}
+		case "file_begin", "file_chunk", "file_end":
+			handleFileTool(fileWriters, sendJSON, localMachineID, req)
+		case "term_open", "term_input", "term_close":
+			handleTerminalTool(termMgr, sendJSON, localMachineID, req)
+		case "task_list", "task_kill", "service_list", "service_action":
+			handleTaskTool(sendJSON, localMachineID, req)
+		default:
+			if strings.HasPrefix(req.Action, "shot_") {
+				shotP2P.handle(req.Action, req.ShotID, req.MergeID, req.SDP, req.Candidate, ShotOptions{
+					MaxSide: req.MaxSide,
+					Quality: req.Quality,
+				})
+			}
 		}
 	}
+}
+
+// defaultFileDir puts uploaded files in Public Downloads so interactive users can find them.
+func defaultFileDir() string {
+	if pub := strings.TrimSpace(os.Getenv("PUBLIC")); pub != "" {
+		return filepath.Join(pub, "Downloads")
+	}
+	return os.TempDir()
 }
 
 const maxShellOutputBytes = 64 * 1024
@@ -412,7 +470,12 @@ type CaptureScreenshotItem struct {
 	Error         string          `json:"error,omitempty"`
 }
 
-func CaptureScreenshot() (results []*CaptureScreenshotItem, err error) {
+func CaptureScreenshot() ([]*CaptureScreenshotItem, error) {
+	return CaptureScreenshotWithOptions(defaultShotOptions())
+}
+
+func CaptureScreenshotWithOptions(opts ShotOptions) (results []*CaptureScreenshotItem, err error) {
+	opts = normalizeShotOptions(opts)
 	results = make([]*CaptureScreenshotItem, 0)
 
 	defer func() {
@@ -424,7 +487,7 @@ func CaptureScreenshot() (results []*CaptureScreenshotItem, err error) {
 
 	if inService, _ := svc.IsWindowsService(); inService {
 		commandLine, _ := os.Executable()
-		commandLine = fmt.Sprintf("%s -screenshot", commandLine)
+		commandLine = fmt.Sprintf("%s -screenshot max_side=%d quality=%d", commandLine, opts.MaxSide, opts.Quality)
 
 		output, err := runInUserSession(commandLine)
 		if err != nil {
@@ -470,7 +533,7 @@ func CaptureScreenshot() (results []*CaptureScreenshotItem, err error) {
 			continue
 		}
 
-		data, w, h, err := encodeScreenshot(img)
+		data, w, h, err := encodeScreenshotWithOptions(img, opts)
 		if err != nil {
 			r.Error = fmt.Sprintf("failed to encode screenshot: %v", err)
 			results = append(results, r)
