@@ -3,14 +3,25 @@ package terminal
 import (
 	"fmt"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
-func shFactory() (*exec.Cmd, error) {
+func shellFactory() (*exec.Cmd, error) {
+	if runtime.GOOS == "windows" {
+		return exec.Command("cmd.exe", "/Q", "/D"), nil
+	}
 	return exec.Command("/bin/sh"), nil
+}
+
+func testInput() []byte {
+	if runtime.GOOS == "windows" {
+		return []byte("echo hello-term\r\nexit 7\r\n")
+	}
+	return []byte("echo hello-term\nexit 7\n")
 }
 
 func TestEchoOutputAndExitCode(t *testing.T) {
@@ -18,7 +29,7 @@ func TestEchoOutputAndExitCode(t *testing.T) {
 	var out strings.Builder
 	exited := make(chan int, 1)
 
-	mgr := NewManager(shFactory,
+	mgr := NewManager(shellFactory,
 		func(id, data string) {
 			mu.Lock()
 			out.WriteString(data)
@@ -34,7 +45,7 @@ func TestEchoOutputAndExitCode(t *testing.T) {
 	if err := mgr.Open("s1"); err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if err := mgr.Input("s1", []byte("echo hello-term\nexit 7\n")); err != nil {
+	if err := mgr.Input("s1", testInput()); err != nil {
 		t.Fatalf("input: %v", err)
 	}
 
@@ -56,7 +67,7 @@ func TestEchoOutputAndExitCode(t *testing.T) {
 }
 
 func TestDuplicateUnknownAndMaxSessions(t *testing.T) {
-	mgr := NewManager(shFactory, nil, nil, 2)
+	mgr := NewManager(shellFactory, nil, nil, 2)
 	defer mgr.CloseAll()
 
 	if err := mgr.Input("missing", []byte("x\n")); err == nil {
@@ -78,7 +89,7 @@ func TestDuplicateUnknownAndMaxSessions(t *testing.T) {
 
 func TestCloseAndRace(t *testing.T) {
 	exits := make(chan string, 10)
-	mgr := NewManager(shFactory,
+	mgr := NewManager(shellFactory,
 		func(id, data string) {},
 		func(id string, code int, err string) { exits <- id },
 		8,
@@ -120,7 +131,7 @@ func TestCloseAndRace(t *testing.T) {
 }
 
 func TestOpenWithStartErrorCleansUp(t *testing.T) {
-	mgr := NewManager(shFactory, nil, nil, 1)
+	mgr := NewManager(shellFactory, nil, nil, 1)
 	defer mgr.CloseAll()
 
 	badFactory := func() (*exec.Cmd, error) {
