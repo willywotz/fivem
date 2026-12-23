@@ -1,636 +1,1423 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Go WebSocket Client with Auto Reconnect</title>
-    <style>
-        * { box-sizing: border-box; }
-        body { font-family: sans-serif; }
-        #messages {
-            border: 1px solid #ccc;
-            padding: 10px;
-            min-height: 200px;
-            max-height: calc(100vh - 220px);
-            overflow-y: scroll;
-            margin-bottom: 10px;
-            max-width: 800px;
-            word-break: break-all;
-        }
-        input[type="text"] { flex-grow: 1; padding: 8px; }
-        button { padding: 8px 15px; }
-        .status-badge {
-            padding: 5px 10px;
-            border-radius: 5px;
-            font-weight: bold;
-            color: white;
-            margin-left: 10px;
-        }
-        .status-connected { background-color: green; }
-        .status-disconnected { background-color: red; }
-        .status-reconnecting { background-color: orange; }
-        .audio-panel {
-            max-width: 800px;
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 8px;
-            margin-bottom: 10px;
-        }
-        .audio-sessions {
-            max-width: 800px;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-            margin-bottom: 10px;
-        }
-        .audio-session { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-        .audio-session audio { flex: 1 1 100%; width: 100%; }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>fivem tools - chat</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+    color-scheme: dark;
+    --bg: #0F172A;
+    --bg-deep: #0B1220;
+    --panel: #111A2E;
+    --card: #1B2336;
+    --muted: #272F42;
+    --border: #334155;
+    --border-strong: #475569;
+    --text: #F8FAFC;
+    --text-muted: #94A3B8;
+    --green: #22C55E;
+    --red: #EF4444;
+    --amber: #F59E0B;
+    --accent: #38BDF8;
+    --on-accent: #0B1220;
+    --radius: 12px;
+    --radius-sm: 10px;
+    --font: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+    background: var(--bg-deep);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 16px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid #FFFFFF; outline-offset: 2px; }
+.sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.skip-link {
+    position: absolute; left: 12px; top: -60px; z-index: 10;
+    background: var(--accent); color: var(--on-accent);
+    padding: 10px 14px; border-radius: var(--radius-sm); font-weight: 600;
+    transition: top 150ms ease;
+}
+.skip-link:focus { top: 12px; }
+
+.app {
+    display: grid;
+    grid-template-columns: 264px minmax(0, 1fr) 320px;
+    height: 100dvh;
+    background: var(--bg);
+}
+.app > * { min-height: 0; min-width: 0; }
+
+/* Left: machines */
+.sidebar {
+    display: flex; flex-direction: column; gap: 12px;
+    padding: 16px 12px;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+}
+.brand { display: flex; align-items: center; gap: 10px; padding: 0 4px; }
+.brand-icon {
+    width: 36px; height: 36px; border-radius: var(--radius-sm);
+    display: grid; place-items: center;
+    background: var(--card); border: 1px solid var(--border);
+    color: var(--accent);
+}
+.brand h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.01em; }
+.brand p { margin: 0; font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; }
+.conn-row { display: flex; align-items: center; gap: 8px; padding: 0 4px; }
+.badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 600; border: 1px solid var(--border);
+    background: var(--card);
+}
+.badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+.badge.connected { color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
+.badge.connected::before { background: var(--green); }
+.badge.disconnected { color: #FCA5A5; border-color: rgba(239, 68, 68, 0.4); }
+.badge.disconnected::before { background: var(--red); }
+.badge.reconnecting { color: #FCD34D; border-color: rgba(245, 158, 11, 0.4); }
+.badge.reconnecting::before { background: var(--amber); }
+.ghost-btn {
+    margin-left: auto; min-height: 36px; padding: 0 10px;
+    background: transparent; color: var(--text-muted);
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-size: 12px; font-weight: 600;
+    transition: color 150ms ease, border-color 150ms ease, background 150ms ease;
+}
+.ghost-btn:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); background: var(--muted); }
+.ghost-btn:disabled { color: var(--text-muted); cursor: not-allowed; opacity: 0.6; }
+
+.search { position: relative; display: block; padding: 0 4px; }
+.search svg { position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; }
+.search input {
+    width: 100%; min-height: 44px; padding: 0 12px 0 38px;
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-size: 14px;
+}
+.search input::placeholder { color: var(--text-muted); }
+.search input:focus-visible { outline-offset: 0; border-color: var(--accent); }
+
+.machine-list { list-style: none; margin: 0; padding: 0 4px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; flex: 1; }
+.machine-item {
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    min-height: 52px; padding: 8px 10px; text-align: left;
+    background: transparent; border: 1px solid transparent; border-radius: var(--radius-sm);
+    transition: background 150ms ease, border-color 150ms ease;
+}
+.machine-item:hover { background: var(--muted); }
+.machine-item.selected { background: var(--card); border-color: var(--border-strong); }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; background: var(--text-muted); }
+.dot.online { background: var(--green); box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18); }
+.dot.offline { background: var(--red); }
+.mi-body { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.mi-name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mi-meta { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.empty-note { margin: 0; padding: 8px 8px; font-size: 13px; color: var(--text-muted); }
+.empty-note[hidden] { display: none; }
+
+/* Main */
+.main { display: flex; flex-direction: column; background: var(--bg); }
+.machine-header {
+    display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px;
+    padding: 16px 20px; border-bottom: 1px solid var(--border); background: var(--panel);
+}
+.mh-title { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.mh-title .dot { margin-top: 6px; }
+.mh-title h2 { margin: 0; font-size: 18px; font-weight: 700; overflow-wrap: anywhere; }
+.mh-sub { margin: 2px 0 0; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
+.pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    border: 1px solid var(--border); background: var(--card);
+}
+.pill.online { color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
+.pill.offline { color: #FCA5A5; border-color: rgba(239, 68, 68, 0.4); }
+.pill[hidden] { display: none; }
+.telemetry { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 100%; }
+.chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px;
+    background: var(--card); border: 1px solid var(--border);
+    font-size: 12px; color: var(--text);
+    white-space: nowrap;
+}
+.chip-k { color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; font-size: 11px; }
+.telemetry .no-status { font-size: 12px; color: var(--text-muted); }
+
+.conversation { flex: 1; overflow-y: auto; padding: 16px 20px; min-height: 0; }
+.conversation:focus-visible { outline-offset: -2px; }
+.messages { display: flex; flex-direction: column; gap: 12px; max-width: 860px; margin: 0 auto; }
+.msg { display: flex; flex-direction: column; gap: 4px; max-width: 100%; }
+.msg.own { align-self: flex-end; align-items: flex-end; }
+.msg-meta { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
+.msg-meta time { font-variant-numeric: tabular-nums; }
+.bubble {
+    padding: 10px 12px; border-radius: var(--radius);
+    background: var(--card); border: 1px solid var(--border);
+    font-size: 14px; line-height: 1.5;
+    white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%;
+}
+.msg.own .bubble { background: #075985; border-color: #0EA5E9; color: #F8FAFC; }
+.msg.system, .msg.command { color: var(--text-muted); font-size: 12px; }
+.msg.system .bubble, .msg.command .bubble {
+    background: transparent; border: 0; padding: 2px 0; font-size: 12px; color: var(--text-muted);
+}
+.msg.error .bubble { border-color: rgba(239, 68, 68, 0.55); background: rgba(239, 68, 68, 0.12); color: #FCA5A5; }
+.msg.command.ok .bubble { color: var(--green); }
+.msg.command.fail .bubble { color: #FCA5A5; }
+.msg.status .bubble { font-size: 13px; color: var(--text-muted); }
+
+.shot-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 12px; display: flex; flex-direction: column; gap: 10px;
+}
+.shot-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--text-muted); }
+.shot-head svg { color: var(--accent); flex: 0 0 auto; }
+.shot-head strong { color: var(--text); font-weight: 600; }
+.shots { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.shot { margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.shot a { display: block; border-radius: var(--radius-sm); }
+.shot img { display: block; width: 100%; height: auto; border-radius: var(--radius-sm); border: 1px solid var(--border); }
+.shot figcaption { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.empty-state {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+    min-height: 180px; padding: 24px; text-align: center; color: var(--text-muted); font-size: 14px;
+}
+.empty-state svg { color: var(--border-strong); }
+
+.commands {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
+    padding: 12px 20px; border-top: 1px solid var(--border); background: var(--panel);
+}
+.cmd-btn, .btn-primary {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    min-height: 44px; padding: 0 14px; border-radius: var(--radius-sm);
+    font-size: 14px; font-weight: 600;
+    transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+.cmd-btn { background: var(--card); border: 1px solid var(--border-strong); color: var(--text); }
+.cmd-btn:hover:not(:disabled) { background: var(--muted); }
+.cmd-btn:disabled { color: var(--text-muted); cursor: not-allowed; border-color: var(--border); }
+.btn-primary { background: var(--accent); border: 1px solid var(--accent); color: var(--on-accent); }
+.btn-primary:hover:not(:disabled) { background: #7DD3FC; border-color: #7DD3FC; }
+.btn-primary:disabled { background: var(--card); border-color: var(--border); color: var(--text-muted); cursor: not-allowed; }
+.hint { font-size: 12px; color: var(--text-muted); }
+
+.composer {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px;
+    padding: 12px 20px 16px; border-top: 1px solid var(--border);
+}
+.composer textarea {
+    width: 100%; min-height: 44px; max-height: 160px; resize: none;
+    padding: 10px 12px; background: var(--card); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    font-size: 14px; line-height: 1.5; overflow-y: auto;
+}
+.composer textarea::placeholder { color: var(--text-muted); }
+.composer textarea:focus-visible { outline-offset: 0; border-color: var(--accent); }
+.composer textarea:disabled { color: var(--text-muted); border-color: var(--border); cursor: not-allowed; }
+.send-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    min-height: 44px; min-width: 44px; padding: 0 16px; border-radius: var(--radius-sm);
+    background: var(--accent); border: 1px solid var(--accent); color: var(--on-accent);
+    font-size: 14px; font-weight: 600;
+    transition: background 150ms ease, border-color 150ms ease;
+}
+.send-btn:hover:not(:disabled) { background: #7DD3FC; border-color: #7DD3FC; }
+.send-btn:disabled { background: var(--card); border-color: var(--border); color: var(--text-muted); cursor: not-allowed; }
+.composer-hint { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--text-muted); }
+
+/* Right: audio */
+.audio-panel {
+    display: flex; flex-direction: column; gap: 12px;
+    padding: 16px; background: var(--panel); border-left: 1px solid var(--border);
+    overflow-y: auto;
+}
+.audio-panel h2 { margin: 0; font-size: 16px; font-weight: 700; }
+.audio-machine { margin: 2px 0 0; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
+.field-label { font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.audio-panel select {
+    width: 100%; min-height: 44px; padding: 0 10px;
+    background: var(--card); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    font-size: 14px;
+}
+.audio-panel select:focus-visible { outline-offset: 0; border-color: var(--accent); }
+.audio-panel select:disabled { color: var(--text-muted); border-color: var(--border); }
+.audio-actions { display: flex; gap: 8px; }
+.audio-actions > * { flex: 1; }
+.sessions { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
+.sessions h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.session {
+    display: flex; flex-direction: column; gap: 8px;
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 10px;
+}
+.session-top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.session-label { flex: 1 1 100%; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.session-state { font-size: 12px; color: var(--text-muted); }
+.mode-badge {
+    font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--text-muted);
+}
+.mode-badge:empty { display: none; }
+.mode-badge.direct { color: var(--green); border-color: rgba(34, 197, 94, 0.4); }
+.mode-badge.relay { color: #FCD34D; border-color: rgba(245, 158, 11, 0.4); }
+.session-stop { margin-left: auto; min-height: 36px; padding: 0 10px; }
+.session audio { width: 100%; height: 36px; }
+.session-empty { margin: 0; font-size: 13px; color: var(--text-muted); }
+.session-empty[hidden] { display: none; }
+
+@media (max-width: 1024px) {
+    .app { grid-template-columns: 1fr; height: auto; min-height: 100dvh; }
+    .sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
+    .machine-list { flex-direction: row; overflow-x: auto; padding-bottom: 4px; }
+    .machine-item { min-width: 210px; flex: 0 0 auto; }
+    .conversation { min-height: 320px; max-height: 60dvh; }
+    .telemetry { justify-content: flex-start; }
+    .audio-panel { border-left: 0; border-top: 1px solid var(--border); }
+    .send-btn span { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+</style>
 </head>
 <body>
-    <h1>Go WebSocket Demo <span id="connectionStatus" class="status-disconnected">Disconnected</span></h1>
-    <p>This client will connect to <code>wss://fivem-tools.willywotz.com/ws</code> (or <code>wss://</code>).</p>
-    <div id="messages"></div>
-    <div class="audio-panel">
-        <select id="audioMachine"></select>
-        <select id="audioSource"></select>
-        <button id="audioListen" onclick="listenSelected()">Listen</button>
-        <button id="audioStop" onclick="stopAllAudio()">Stop All</button>
-    </div>
-    <div id="audioSessions" class="audio-sessions"></div>
-    <div style="max-width: 800px;display: flex;justify-content: space-between;gap: 16px;">
-        <input type="text" id="messageInput" placeholder="Type a message...">
-        <button onclick="sendMessage()">Send</button>
-        <button onclick="closeConnection(1000, 'User initiated close')">Close</button>
-    </div>
+<a class="skip-link" href="#conversation">Skip to conversation</a>
+<div class="app">
+    <aside class="sidebar" aria-label="Connected machines">
+        <header class="brand">
+            <span class="brand-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+            </span>
+            <div>
+                <h1>fivem tools</h1>
+                <p>machines</p>
+            </div>
+        </header>
+        <div class="conn-row">
+            <span id="connectionStatus" class="badge disconnected" role="status" aria-live="polite">Disconnected</span>
+            <button id="closeBtn" class="ghost-btn" type="button" disabled>Close</button>
+        </div>
+        <label class="search">
+            <span class="sr-only">Filter machines</span>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="machineSearch" type="search" placeholder="Filter machines" autocomplete="off">
+        </label>
+        <div id="machineList" class="machine-list" role="listbox" aria-label="Connected machines"></div>
+        <p id="machineEmpty" class="empty-note">No machines connected.</p>
+    </aside>
 
-    <script>
-        let ws;
-        const messagesDiv = document.getElementById('messages');
-        const messageInput = document.getElementById('messageInput');
-        const statusBadge = document.getElementById('connectionStatus');
+    <main class="main">
+        <header class="machine-header">
+            <div class="mh-title">
+                <span id="machineDot" class="dot offline" aria-hidden="true"></span>
+                <div>
+                    <h2 id="machineName">Select a machine</h2>
+                    <p id="machineSub" class="mh-sub">Pick a machine from the list.</p>
+                </div>
+                <span id="machinePill" class="pill" hidden></span>
+            </div>
+            <div id="machineTelemetry" class="telemetry" aria-label="Machine status report"></div>
+        </header>
 
-        // Reconnect parameters
-        let reconnectInterval = 1000; // Start with 1 second delay
-        const maxReconnectInterval = 30000; // Max 30 seconds delay
-        const reconnectDecay = 1.5; // Factor to increase delay (e.g., 1s, 1.5s, 2.25s, ...)
-        let reconnectAttempts = 0;
-        const maxReconnectAttempts = 30; // Stop trying after 30 attempts
+        <section id="conversation" class="conversation" aria-label="Conversation" role="log" aria-live="polite" aria-relevant="additions" tabindex="0">
+            <div id="messages" class="messages"></div>
+        </section>
 
-        function updateStatus(status) {
-            statusBadge.textContent = status;
-            statusBadge.className = 'status-badge'; // Reset classes
-            if (status === 'Connected') {
-                statusBadge.classList.add('status-connected');
-            } else if (status === 'Disconnected') {
-                statusBadge.classList.add('status-disconnected');
-            } else if (status === 'Reconnecting...') {
-                statusBadge.classList.add('status-reconnecting');
-            }
+        <div class="commands" role="toolbar" aria-label="Commands">
+            <button id="screenshotBtn" class="cmd-btn" type="button" disabled>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+                Take screenshot
+            </button>
+            <span id="commandHint" class="hint"></span>
+        </div>
+
+        <div class="composer">
+            <label class="sr-only" for="messageInput">Message</label>
+            <textarea id="messageInput" rows="1" maxlength="4096" placeholder="Select an online machine to send a message" disabled></textarea>
+            <button id="sendBtn" class="send-btn" type="button" aria-label="Send message" disabled>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+                <span>Send</span>
+            </button>
+            <p class="composer-hint">Enter sends. Shift+Enter adds a new line. Escape clears.</p>
+        </div>
+    </main>
+
+    <aside class="audio-panel" aria-label="Audio source">
+        <div>
+            <h2>Audio source</h2>
+            <p id="audioMachineLabel" class="audio-machine">No machine selected</p>
+        </div>
+        <label class="field-label" for="audioSource">Source</label>
+        <select id="audioSource" disabled></select>
+        <div class="audio-actions">
+            <button id="audioListen" class="btn-primary" type="button" disabled>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></svg>
+                Listen
+            </button>
+            <button id="audioStopAll" class="cmd-btn" type="button" disabled>Stop all</button>
+        </div>
+        <section class="sessions" aria-label="Active audio sessions">
+            <h3>Active sessions</h3>
+            <div id="audioSessions"></div>
+            <p id="audioEmpty" class="session-empty">No active sessions.</p>
+        </section>
+    </aside>
+</div>
+
+<script>
+const LS_MESSAGES = 'fivem.chat.v2.messages';
+const LS_HISTORY = 'fivem.chat.history';
+const LS_SELECTED = 'fivem.chat.selected';
+const MAX_MESSAGES = 300;
+const MAX_CHAT_BYTES = 4096;
+
+const els = {
+    status: document.getElementById('connectionStatus'),
+    closeBtn: document.getElementById('closeBtn'),
+    search: document.getElementById('machineSearch'),
+    machineList: document.getElementById('machineList'),
+    machineEmpty: document.getElementById('machineEmpty'),
+    machineDot: document.getElementById('machineDot'),
+    machineName: document.getElementById('machineName'),
+    machineSub: document.getElementById('machineSub'),
+    machinePill: document.getElementById('machinePill'),
+    telemetry: document.getElementById('machineTelemetry'),
+    conversation: document.getElementById('conversation'),
+    messages: document.getElementById('messages'),
+    screenshotBtn: document.getElementById('screenshotBtn'),
+    commandHint: document.getElementById('commandHint'),
+    messageInput: document.getElementById('messageInput'),
+    sendBtn: document.getElementById('sendBtn'),
+    audioMachineLabel: document.getElementById('audioMachineLabel'),
+    audioSource: document.getElementById('audioSource'),
+    audioListen: document.getElementById('audioListen'),
+    audioStopAll: document.getElementById('audioStopAll'),
+    audioSessions: document.getElementById('audioSessions'),
+    audioEmpty: document.getElementById('audioEmpty'),
+};
+
+function loadJSON(key, fallback) {
+    try {
+        const raw = window.localStorage.getItem(key);
+        if (raw) return JSON.parse(raw);
+    } catch (e) {
+        console.error('Failed to read ' + key, e);
+    }
+    return fallback;
+}
+
+const state = {
+    ws: null,
+    pingTimer: null,
+    reconnectInterval: 1000,
+    reconnectAttempts: 0,
+    status: 'Disconnected',
+    machines: [],
+    machinesLoaded: false,
+    registered: new Map(),
+    selectedId: window.localStorage.getItem(LS_SELECTED) || '',
+    statusInfo: new Map(),
+    rows: [],
+    history: (loadJSON(LS_HISTORY, []) || []).filter(x => typeof x === 'string'),
+    historyIndex: 0,
+    historyDraft: '',
+    drafts: new Map(),
+    clientId: '',
+    sessions: [],
+    statusLoading: false,
+};
+
+const storedRows = loadJSON(LS_MESSAGES, []);
+if (Array.isArray(storedRows)) state.rows = storedRows.filter(r => r && typeof r === 'object' && typeof r.kind === 'string');
+
+/* ---------- helpers ---------- */
+
+function shortName(m) {
+    const who = [m.username, m.hostname].filter(Boolean).join('@');
+    return who || m.machine_id;
+}
+function machineLabel(m) {
+    return shortName(m) + ' (' + m.machine_id + ')';
+}
+function machineList() {
+    const merged = state.machines.map(m => {
+        const reg = state.registered.get(m.machine_id);
+        if (!reg) return m;
+        return { ...m, hostname: m.hostname || reg.hostname || '', username: m.username || reg.username || '' };
+    });
+    for (const [id, reg] of state.registered) {
+        if (!state.machines.some(m => m.machine_id === id)) {
+            merged.push({
+                machine_id: id,
+                hostname: reg.hostname || '',
+                username: reg.username || '',
+                online: true,
+                sources: [],
+            });
         }
+    }
+    return merged;
+}
+function selectedMachine() {
+    return machineList().find(m => m.machine_id === state.selectedId);
+}
+function wsOpen() {
+    return !!(state.ws && state.ws.readyState === WebSocket.OPEN);
+}
+function formatTime(ts) {
+    const d = ts ? new Date(ts) : new Date();
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+function svgEl(paths, size = 16) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', size);
+    svg.setAttribute('height', size);
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const d of paths) {
+        const p = document.createElementNS(ns, 'path');
+        p.setAttribute('d', d);
+        svg.appendChild(p);
+    }
+    return svg;
+}
+function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+}
 
-        function base64ToBlobUrl(base64String, mimeType) {
-            // Remove the data:image/[type];base64, part if present
-            const base64WithoutPrefix = base64String.split(',')[1] || base64String;
+/* ---------- rows and persistence ---------- */
 
-            // Decode the Base64 string
-            const binaryString = atob(base64WithoutPrefix);
-            const len = binaryString.length;
-            const bytes = new Uint8Array(len);
-            for (let i = 0; i < len; i++) {
-                bytes[i] = binaryString.charCodeAt(i);
-            }
-
-            // Create a Blob object
-            const blob = new Blob([bytes], { type: mimeType });
-
-            // Create a URL for the Blob
-            return URL.createObjectURL(blob);
+function matchesSelected(row) {
+    return !!state.selectedId && (row.machine_id === '' || row.machine_id === state.selectedId);
+}
+function revokeRowUrls(row) {
+    if (!row.shots) return;
+    for (const shot of row.shots) {
+        if (shot.url && shot.url.startsWith('blob:')) {
+            try { URL.revokeObjectURL(shot.url); } catch (e) { console.error(e); }
         }
+    }
+}
+function saveRows() {
+    try {
+        const persist = state.rows.filter(r => r.kind !== 'screenshot').slice(-150);
+        window.localStorage.setItem(LS_MESSAGES, JSON.stringify(persist));
+    } catch (e) {
+        console.error('Failed to store messages', e);
+    }
+}
+function trimRows() {
+    let trimmed = false;
+    while (state.rows.length > MAX_MESSAGES) {
+        const old = state.rows.shift();
+        revokeRowUrls(old);
+        trimmed = true;
+    }
+    return trimmed;
+}
+function addRow(row) {
+    row.ts = row.ts || new Date().toISOString();
+    state.rows.push(row);
+    const trimmed = trimRows();
+    saveRows();
+    if (trimmed) {
+        renderMessages();
+        return;
+    }
+    if (matchesSelected(row)) {
+        const empty = els.messages.querySelector('.empty-state');
+        if (empty) els.messages.innerHTML = '';
+        els.messages.appendChild(renderRow(row));
+        els.conversation.scrollTop = els.conversation.scrollHeight;
+    }
+}
 
-        function revokeObjectURL(url) {
-            console.log(`Revoking Object URL: ${url}`);
-            // URL.revokeObjectURL(url);
-            scrollToBottom();
+/* ---------- message rendering ---------- */
+
+function renderRow(row) {
+    if (row.kind === 'screenshot') return renderScreenshotRow(row);
+    const wrap = el('div', 'msg ' + row.kind);
+    if (row.kind === 'chat') {
+        if (row.own) wrap.classList.add('own');
+        const meta = el('div', 'msg-meta');
+        meta.appendChild(el('span', '', row.own ? 'You' : 'Browser'));
+        const t = el('time', '', formatTime(row.ts));
+        t.dateTime = row.ts;
+        meta.appendChild(t);
+        wrap.appendChild(meta);
+        wrap.appendChild(el('div', 'bubble', row.text || ''));
+        return wrap;
+    }
+    if (row.kind === 'command') {
+        wrap.classList.add(row.ok ? 'ok' : 'fail');
+        const meta = el('div', 'msg-meta');
+        meta.appendChild(el('span', '', row.ok ? 'Command' : 'Command failed'));
+        const t = el('time', '', formatTime(row.ts));
+        meta.appendChild(t);
+        wrap.appendChild(meta);
+        wrap.appendChild(el('div', 'bubble', row.text || ''));
+        return wrap;
+    }
+    if (row.kind === 'system') {
+        const meta = el('div', 'msg-meta');
+        const t = el('time', '', formatTime(row.ts));
+        meta.appendChild(t);
+        meta.appendChild(el('span', '', row.text || ''));
+        wrap.appendChild(meta);
+        return wrap;
+    }
+    // error and status
+    if (row.kind === 'error' || row.kind === 'status') {
+        const meta = el('div', 'msg-meta');
+        meta.appendChild(el('span', '', row.kind === 'error' ? 'Error' : 'Status report'));
+        meta.appendChild(el('time', '', formatTime(row.ts)));
+        wrap.appendChild(meta);
+        wrap.appendChild(el('div', 'bubble', row.text || ''));
+        return wrap;
+    }
+    wrap.appendChild(el('div', 'bubble', row.text || ''));
+    return wrap;
+}
+
+function renderScreenshotRow(row) {
+    const card = el('article', 'shot-card');
+    const head = el('div', 'shot-head');
+    head.appendChild(svgEl(['M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z', 'M12 13m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0'], 16));
+    const who = [row.username, row.hostname].filter(Boolean).join('@') || row.machine_id;
+    head.appendChild(el('strong', '', who + (row.machine_id ? ' (' + row.machine_id + ')' : '')));
+    const t = el('time', '', formatTime(row.ts));
+    head.appendChild(t);
+    card.appendChild(head);
+
+    const grid = el('div', 'shots');
+    for (const shot of row.shots || []) {
+        const fig = el('figure', 'shot');
+        if (shot.url) {
+            const a = document.createElement('a');
+            a.href = shot.url;
+            a.target = '_blank';
+            a.rel = 'noopener';
+            a.setAttribute('aria-label', 'Open screenshot display ' + (shot.display_index ?? '') + ' in a new tab');
+            const img = document.createElement('img');
+            img.src = shot.url;
+            img.alt = 'Screenshot display ' + (shot.display_index ?? '?') + ' from ' + who;
+            img.loading = 'lazy';
+            a.appendChild(img);
+            fig.appendChild(a);
         }
+        const bounds = shot.display_bounds ? JSON.stringify(shot.display_bounds) : '';
+        let caption = 'Display ' + (shot.display_index ?? '?');
+        if (bounds) caption += ' - bounds ' + bounds;
+        if (shot.error) caption += ' - error: ' + shot.error;
+        if (!shot.url && !shot.error) caption += ' - no image';
+        fig.appendChild(el('figcaption', '', caption));
+        grid.appendChild(fig);
+    }
+    card.appendChild(grid);
+    return card;
+}
 
-        function openImageInNewTab(imageURL) {
-            window.open(imageURL, '_blank');
-        }
+function renderMessages() {
+    els.messages.innerHTML = '';
+    if (!state.selectedId) {
+        const empty = el('div', 'empty-state');
+        empty.appendChild(svgEl(['M2 3h20v14H2z', 'M8 21h8', 'M12 17v4'], 32));
+        empty.appendChild(el('span', '', 'Select a machine to see its conversation.'));
+        els.messages.appendChild(empty);
+        return;
+    }
+    const rows = state.rows.filter(matchesSelected);
+    if (!rows.length) {
+        const empty = el('div', 'empty-state');
+        empty.appendChild(svgEl(['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'], 32));
+        empty.appendChild(el('span', '', 'No messages for this machine yet.'));
+        els.messages.appendChild(empty);
+        return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const row of rows) frag.appendChild(renderRow(row));
+    els.messages.appendChild(frag);
+    els.conversation.scrollTop = els.conversation.scrollHeight;
+}
 
-        function connectWebSocket() {
-            if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
-                // Already connecting or open, do nothing
-                return;
-            }
+/* ---------- machines and header ---------- */
 
-            updateStatus('Reconnecting...');
-            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            // Use window.location.host for relative path, or hardcode your domain:
-            const wsUrl = `${protocol}//${window.location.host}/ws?b=true`;
-            // For direct testing against your specific domain:
-            // const wsUrl = `wss://fivem-tools.willywotz.com/ws`;
+function renderMachines() {
+    const all = machineList();
+    const sorted = [...all].sort((a, b) => {
+        if (!!b.online !== !!a.online) return b.online ? 1 : -1;
+        return machineLabel(a).localeCompare(machineLabel(b));
+    });
+    const q = els.search.value.trim().toLowerCase();
+    const filtered = q
+        ? sorted.filter(m => machineLabel(m).toLowerCase().includes(q) || m.machine_id.toLowerCase().includes(q))
+        : sorted;
 
+    els.machineList.innerHTML = '';
+    if (!all.length) {
+        els.machineEmpty.hidden = false;
+        els.machineEmpty.textContent = 'No machines connected.';
+        return;
+    }
+    if (!filtered.length) {
+        els.machineEmpty.hidden = false;
+        els.machineEmpty.textContent = 'No machine matches this filter.';
+        return;
+    }
+    els.machineEmpty.hidden = true;
+    const frag = document.createDocumentFragment();
+    for (const m of filtered) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'machine-item' + (m.machine_id === state.selectedId ? ' selected' : '');
+        btn.setAttribute('role', 'option');
+        btn.setAttribute('aria-selected', m.machine_id === state.selectedId ? 'true' : 'false');
+        const dot = el('span', 'dot ' + (m.online ? 'online' : 'offline'));
+        dot.setAttribute('aria-hidden', 'true');
+        const body = el('span', 'mi-body');
+        body.appendChild(el('span', 'mi-name', shortName(m)));
+        const count = (m.sources || []).length;
+        body.appendChild(el('span', 'mi-meta', (m.online ? 'Online' : 'Offline') + ' - ' + m.machine_id + ' - ' + count + ' src'));
+        btn.append(dot, body);
+        btn.addEventListener('click', () => selectMachine(m.machine_id));
+        frag.appendChild(btn);
+    }
+    els.machineList.appendChild(frag);
+}
 
-            ws = new WebSocket(wsUrl);
-            let wsAlive = false;
+function telemetryChip(key, value) {
+    if (value === undefined || value === null || value === '') return null;
+    const chip = el('span', 'chip');
+    chip.appendChild(el('span', 'chip-k', key));
+    chip.appendChild(el('span', '', String(value)));
+    return chip;
+}
 
-            ws.onopen = function(event) {
-                updateStatus('Connected');
-                addMessage('Connected to WebSocket server!', 'system');
-                console.log('WebSocket opened:', event);
-                reconnectInterval = 1000; // Reset delay on successful connection
-                reconnectAttempts = 0; // Reset attempts
+function renderHeader() {
+    const m = selectedMachine();
+    els.telemetry.innerHTML = '';
+    if (!m) {
+        els.machineDot.className = 'dot offline';
+        els.machineName.textContent = 'Select a machine';
+        els.machineSub.textContent = 'Pick a machine from the list.';
+        els.machinePill.hidden = true;
+        return;
+    }
+    els.machineDot.className = 'dot ' + (m.online ? 'online' : 'offline');
+    els.machineName.textContent = shortName(m);
+    const count = (m.sources || []).length;
+    els.machineSub.textContent = 'machine_id ' + m.machine_id + ' - ' + count + ' audio ' + (count === 1 ? 'source' : 'sources');
+    els.machinePill.hidden = false;
+    els.machinePill.className = 'pill ' + (m.online ? 'online' : 'offline');
+    els.machinePill.textContent = m.online ? 'Online' : 'Offline';
 
-                wsAlive = true; // Set alive flag
-                setInterval(() => wsAlive && ws.send("ping"), 5000);
-                wsSendAudio({ action: 'audio_list' });
-            };
+    const info = state.statusInfo.get(m.machine_id);
+    if (!info) {
+        els.telemetry.appendChild(el('span', 'no-status', 'No status report in the last 24 h.'));
+        return;
+    }
+    const when = info.time ? new Date(info.time) : null;
+    const timeText = when && !isNaN(when.getTime()) ? when.toLocaleString() : '';
+    const chips = [
+        telemetryChip('status', info.status),
+        telemetryChip('ip', info.ip),
+        telemetryChip('country', info.country),
+        telemetryChip('version', info.version),
+        telemetryChip('from', info.from),
+        telemetryChip('report', timeText),
+    ];
+    for (const chip of chips) {
+        if (chip) els.telemetry.appendChild(chip);
+    }
+    if (!els.telemetry.children.length) {
+        els.telemetry.appendChild(el('span', 'no-status', 'No status fields reported.'));
+    }
+}
 
-            ws.onmessage = function (event) {
-                if (event.data === "pong") {
-                    console.log("Received pong from server");
-                    return; // Ignore pong messages
-                }
+function syncSelection() {
+    const list = machineList();
+    if (list.some(m => m.machine_id === state.selectedId)) return false;
+    if (state.selectedId) state.drafts.set(state.selectedId, els.messageInput.value);
+    const pick = list.find(m => m.online) || list[0];
+    state.selectedId = pick ? pick.machine_id : '';
+    try { window.localStorage.setItem(LS_SELECTED, state.selectedId); } catch (e) { console.error(e); }
+    return true;
+}
 
-                try {
-                    const data = JSON.parse(event.data);
-                    if (data.error && data.error !== '') {
-                        addMessage(`Error: ${data.error}`, 'error');
-                        return
-                    }
-                    if (typeof data.action === 'string' && data.action.startsWith('audio_')) {
-                        handleAudioMessage(data);
-                        return;
-                    }
-                    if (data.action === 'screenshot') {
-                        var results = data.data || [];
-                        if (results.length === 0) {
-                            addMessage('No screenshot results found.', 'info');
-                            return;
-                        }
-                        results = results.map(item => {
-                            const imageURL = base64ToBlobUrl(item.image, 'image/jpeg'); // Convert base64 to Blob URL
+function applyDraft() {
+    els.messageInput.value = state.selectedId ? (state.drafts.get(state.selectedId) || '') : '';
+    state.historyIndex = 0;
+    state.historyDraft = '';
+    autoGrow();
+}
 
-                            return `<div><div>display no: ${item.display_index}, bonds: ${JSON.stringify(item.display_bounds) || ''}, error: ${item.error || 'N/A'}</div><div><img src="${imageURL}" style="height: auto;max-width: 100%;" onload="revokeObjectURL('${imageURL}')" onclick="openImageInNewTab('${imageURL}')"></div></div>`;
-                        })
-                        addMessage(`<div>machine_id:${data.machine_id || ''}, hostname:${data.hostname || ''}, username:${data.username || ''}</div><div${results.join('')}></div>`, 'screenshot');
-                        return;
-                    }
-                } catch (e) {
-                }
+function selectMachine(id) {
+    if (state.selectedId) state.drafts.set(state.selectedId, els.messageInput.value);
+    state.selectedId = id;
+    try { window.localStorage.setItem(LS_SELECTED, id); } catch (e) { console.error(e); }
+    applyDraft();
+    renderMachines();
+    renderHeader();
+    renderMessages();
+    renderAudioPanel();
+    updateControls();
+    loadStatus();
+}
 
-                addMessage(`Received: ${event.data}`, 'server');
-            };
+function refreshAfterMachineChange(changed) {
+    renderMachines();
+    renderHeader();
+    renderAudioPanel();
+    updateControls();
+    if (changed) {
+        applyDraft();
+        renderMessages();
+    }
+}
 
-            ws.onclose = function(event) {
-                wsAlive = false; // Clear alive flag
-                stopAllAudio(false);
+function setMachines(list) {
+    state.machines = Array.isArray(list) ? list : [];
+    state.machinesLoaded = true;
+    refreshAfterMachineChange(syncSelection());
+}
 
-                let reason = event.reason || 'No reason provided';
-                let message = `Disconnected from WebSocket: Code ${event.code}, Reason: ${reason}`;
-                addMessage(message, 'system');
-                console.log('WebSocket closed:', event);
-                updateStatus('Disconnected');
+function handleRegisteredMachines(machines) {
+    const next = new Map();
+    for (const m of machines || []) {
+        if (m && m.machine_id) next.set(m.machine_id, m);
+    }
+    state.registered = next;
+    // Wait for the first audio_list answer before reconciling the saved selection.
+    if (!state.machinesLoaded) {
+        renderMachines();
+        renderHeader();
+        renderAudioPanel();
+        updateControls();
+        return;
+    }
+    refreshAfterMachineChange(syncSelection());
+}
 
-                // Don't reconnect if the close was intentional (code 1000 is clean close)
-                // Or if it was explicitly told to close by the user (custom code > 1000)
-                if (event.code === 1000 || event.code >= 3000) { // Custom codes can indicate intentional close
-                    addMessage('Connection closed cleanly or intentionally. No auto-reconnect.', 'system');
-                    return;
-                }
-
-                if (reconnectAttempts >= maxReconnectAttempts) {
-                    reconnectAttempts = 0; // Reset attempts after max reached
-                }
-
-                // Attempt to reconnect after a delay, with exponential backoff
-                if (reconnectAttempts < maxReconnectAttempts || true) { // Always true to allow for testing
-                    reconnectAttempts++;
-                    const delay = Math.min(reconnectInterval * Math.pow(reconnectDecay, reconnectAttempts - 1), maxReconnectInterval);
-                    addMessage(`Attempting to reconnect in ${delay / 1000} seconds... (Attempt ${reconnectAttempts}/${maxReconnectAttempts})`, 'system');
-                    setTimeout(connectWebSocket, delay);
-                } else {
-                    addMessage('Maximum reconnect attempts reached. Please refresh the page to try again.', 'error');
-                }
-            };
-
-            ws.onerror = function(event) {
-                addMessage('WebSocket error!', 'error');
-                console.error('WebSocket error:', event);
-                // The onerror event is often followed by onclose, so the reconnect logic
-                // is typically handled in onclose to avoid duplicate reconnect attempts.
-            };
-        }
-
-        const messages = [];
-        let message_n = 0;
-
-        var tmp_messages = window.localStorage.getItem('messages');
-        if (tmp_messages) {
-            try {
-                const storedMessages = JSON.parse(tmp_messages);
-                if (Array.isArray(storedMessages)) {
-                    messages.push(...storedMessages);
-                    // messages.forEach(msg => addMessage(msg, 'system'));
-                }
-            } catch (e) {
-                console.error('Failed to parse stored messages:', e);
-            }
-        }
-
-        function addMessageStore(message) {
-            if (messages.length >= 20) {
-                messages.shift(); // Remove oldest message if limit exceeded
-            }
-
-            messages.push(message);
-            window.localStorage.setItem('messages', JSON.stringify(messages));
-        }
-
-        function sendMessage() {
-            if (!ws || ws.readyState !== WebSocket.OPEN) {
-                addMessage('Not connected to WebSocket. Trying to connect...', 'system');
-                connectWebSocket(); // Try to connect/reconnect
-                return;
-            }
-            const message = messageInput.value;
-            if (message) {
-                ws.send(message);
-                addMessage(`Sent: ${message}`, 'client');
-                addMessageStore(message);
-                messageInput.value = '';
-            }
-        }
-
-        messageInput.addEventListener('keydown', function(event) {
-            if (event.key === 'Enter' && !event.shiftKey) {
-                event.preventDefault();
-                sendMessage();
-                message_n = 0; // Reset history navigation after sending a message
-            }
-
-            if (event.key === 'Escape') {
-                messageInput.value = '';
-                message_n = 0; // Reset history navigation
-            }
-
-            if (event.key === 'ArrowUp' && messages.length > 0 && messages.length > message_n) {
-                message_n++;
-                messageInput.value = messages[messages.length - message_n];
-            } else if (event.key === 'ArrowDown' && message_n > 0) {
-                message_n--;
-                if (message_n === 0) {
-                    messageInput.value = '';
-                } else {
-                    messageInput.value = messages[messages.length - message_n];
-                }
-            }
-        });
-
-        const audio = {
-            machines: [],
-            sessions: [],
+function upsertMachine(patch) {
+    const i = state.machines.findIndex(m => m.machine_id === patch.machine_id);
+    if (i >= 0) {
+        const prev = state.machines[i];
+        state.machines[i] = {
+            ...prev,
+            ...patch,
+            hostname: patch.hostname || prev.hostname || '',
+            username: patch.username || prev.username || '',
         };
-        const audioMachine = document.getElementById('audioMachine');
-        const audioSource = document.getElementById('audioSource');
-        const audioListen = document.getElementById('audioListen');
-        const audioSessions = document.getElementById('audioSessions');
+    } else {
+        state.machines.push(patch);
+    }
+    refreshAfterMachineChange(syncSelection());
+}
 
-        function wsSendAudio(obj) {
-            if (ws && ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify(obj));
+async function loadStatus() {
+    if (state.statusLoading) return;
+    state.statusLoading = true;
+    try {
+        let page = 1;
+        let total = 0;
+        let got = 0;
+        do {
+            const resp = await fetch('/get-status?page=' + page + '&per_page=100');
+            if (!resp.ok) break;
+            const data = await resp.json();
+            const items = data.items || [];
+            total = typeof data.total_items === 'number' ? data.total_items : 0;
+            got += items.length;
+            for (const item of items) {
+                if (!item || !item.machine_id) continue;
+                const prev = state.statusInfo.get(item.machine_id);
+                const nextTime = new Date(item.time || 0).getTime();
+                const prevTime = prev ? new Date(prev.time || 0).getTime() : -Infinity;
+                if (!prev || nextTime >= prevTime) state.statusInfo.set(item.machine_id, item);
             }
-        }
+            page++;
+            if (!items.length) break;
+        } while (got < total && page <= 10);
+        renderHeader();
+    } catch (e) {
+        console.warn('status fetch failed', e);
+    } finally {
+        state.statusLoading = false;
+    }
+}
 
-        function machineLabel(m) {
-            const who = [m.username, m.hostname].filter(Boolean).join('@');
-            return who ? `${who} (${m.machine_id})` : m.machine_id;
-        }
+/* ---------- controls ---------- */
 
-        function selectedMachine() {
-            return audio.machines.find(m => m.machine_id === audioMachine.value);
-        }
+function updateControls() {
+    const m = selectedMachine();
+    const open = wsOpen();
+    const canUseMachine = !!(m && m.online);
 
-        function renderSources() {
-            const prev = audioSource.value;
-            audioSource.innerHTML = '';
-            const machine = selectedMachine();
-            const sources = (machine && machine.sources) || [];
-            for (const s of sources) {
-                const opt = document.createElement('option');
-                opt.value = s.id;
-                opt.textContent = s.name + ' (' + s.kind + ')' + (s.is_default ? ' [default]' : '');
-                audioSource.appendChild(opt);
-            }
-            if (sources.some(s => s.id === prev)) {
-                audioSource.value = prev;
-            }
-            updateListenButton();
-        }
+    els.screenshotBtn.disabled = !(open && canUseMachine);
+    els.sendBtn.disabled = !(open && canUseMachine);
+    els.closeBtn.disabled = !open;
+    els.messageInput.disabled = !canUseMachine;
+    if (!canUseMachine) {
+        els.messageInput.placeholder = m ? 'Machine is offline' : 'Select an online machine to send a message';
+    } else if (!open) {
+        els.messageInput.placeholder = 'Waiting for WebSocket connection...';
+    } else {
+        els.messageInput.placeholder = 'Send a message to ' + shortName(m);
+    }
 
-        function renderMachines() {
-            const prev = audioMachine.value;
-            audioMachine.innerHTML = '';
-            for (const m of audio.machines) {
-                const opt = document.createElement('option');
-                opt.value = m.machine_id;
-                opt.textContent = machineLabel(m) + (m.online ? '' : ' (offline)');
-                audioMachine.appendChild(opt);
-            }
-            if (audio.machines.some(m => m.machine_id === prev)) {
-                audioMachine.value = prev;
-            }
-            renderSources();
-        }
+    if (!m) els.commandHint.textContent = 'Select a machine.';
+    else if (!m.online) els.commandHint.textContent = 'Machine is offline.';
+    else if (!open) els.commandHint.textContent = 'Waiting for connection...';
+    else els.commandHint.textContent = '';
 
-        function updateListenButton() {
-            const machine = selectedMachine();
-            audioListen.disabled = !machine || !machine.online || !audioSource.value;
-        }
+    const sources = (m && m.sources) || [];
+    els.audioSource.disabled = !(canUseMachine && sources.length > 0);
+    els.audioListen.disabled = !(open && canUseMachine && sources.length > 0 && els.audioSource.value);
+    els.audioStopAll.disabled = state.sessions.length === 0;
+}
 
-        function upsertMachine(machine) {
-            const i = audio.machines.findIndex(m => m.machine_id === machine.machine_id);
-            if (i >= 0) {
-                const prev = audio.machines[i];
-                audio.machines[i] = {
-                    ...prev,
-                    ...machine,
-                    hostname: machine.hostname || prev.hostname || '',
-                    username: machine.username || prev.username || '',
-                };
-            } else {
-                audio.machines.push(machine);
-            }
-        }
+function updateStatus(status) {
+    state.status = status;
+    els.status.textContent = status;
+    els.status.className = 'badge ' + (status === 'Connected' ? 'connected' : status === 'Reconnecting...' ? 'reconnecting' : 'disconnected');
+    updateControls();
+}
 
-        function findSession(id) {
-            return audio.sessions.find(s => s.id === id);
-        }
+/* ---------- WebSocket ---------- */
 
-        function updateSessionRow(s) {
-            if (!s.stateEl) return;
-            s.stateEl.textContent = s.state;
-            s.modeEl.textContent = s.mode;
-        }
+function base64ToBlobUrl(base64String, mimeType) {
+    const base64WithoutPrefix = base64String.split(',')[1] || base64String;
+    const binaryString = atob(base64WithoutPrefix);
+    const len = binaryString.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = binaryString.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+}
 
-        function setSessionState(s, text) { s.state = text; updateSessionRow(s); }
-        function setSessionMode(s, text) { s.mode = text; updateSessionRow(s); }
+function connectWebSocket() {
+    if (state.ws && (state.ws.readyState === WebSocket.CONNECTING || state.ws.readyState === WebSocket.OPEN)) return;
 
-        function addSessionRow(s) {
-            const row = document.createElement('div');
-            row.className = 'audio-session';
-            const label = document.createElement('span');
-            label.textContent = s.label;
-            const stateEl = document.createElement('span');
-            const modeEl = document.createElement('span');
-            const stopBtn = document.createElement('button');
-            stopBtn.textContent = 'Stop';
-            stopBtn.onclick = () => stopSession(s.id, true);
-            const audioEl = document.createElement('audio');
-            audioEl.controls = true;
-            audioEl.autoplay = true;
-            row.append(label, stateEl, modeEl, stopBtn, audioEl);
-            audioSessions.appendChild(row);
-            s.row = row;
-            s.stateEl = stateEl;
-            s.modeEl = modeEl;
-            s.audioEl = audioEl;
-            updateSessionRow(s);
-        }
+    updateStatus('Reconnecting...');
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws?b=true`;
+    const ws = new WebSocket(wsUrl);
+    state.ws = ws;
 
-        function endSession(s, stateText, sendStop = true) {
-            if (sendStop) wsSendAudio({ action: 'audio_stop', session_id: s.id });
-            if (s.statsTimer) {
-                clearInterval(s.statsTimer);
-                s.statsTimer = null;
-            }
-            if (s.pc) {
-                const pc = s.pc;
-                s.pc = null;
-                try { pc.close(); } catch (e) { console.error(e); }
-            }
-            if (s.audioEl) s.audioEl.srcObject = null;
-            s.pendingIce = [];
-            setSessionState(s, stateText);
-            setSessionMode(s, '');
-        }
+    ws.onopen = function () {
+        if (state.ws !== ws) return;
+        state.reconnectInterval = 1000;
+        state.reconnectAttempts = 0;
+        updateStatus('Connected');
+        addRow({ machine_id: '', kind: 'system', text: 'Connected to WebSocket server.' });
+        if (state.pingTimer) clearInterval(state.pingTimer);
+        state.pingTimer = setInterval(() => {
+            if (state.ws === ws && ws.readyState === WebSocket.OPEN) ws.send('ping');
+        }, 5000);
+        ws.send(JSON.stringify({ action: 'audio_list' }));
+        loadStatus();
+    };
 
-        function stopSession(id, sendStop = true) {
-            const i = audio.sessions.findIndex(s => s.id === id);
-            if (i < 0) return;
-            const s = audio.sessions[i];
-            audio.sessions.splice(i, 1);
-            if (sendStop) wsSendAudio({ action: 'audio_stop', session_id: id });
-            if (s.pc || s.audioEl) endSession(s, s.state, false);
-            if (s.row) s.row.remove();
-        }
-
-        function stopAllAudio(sendStop = true) {
-            for (const s of [...audio.sessions]) stopSession(s.id, sendStop);
-        }
-
-        function handleAudioMessage(data) {
-            switch (data.action) {
-            case 'audio_machines':
-                audio.machines = data.machines || [];
-                renderMachines();
-                break;
-            case 'audio_sources':
-                upsertMachine({ machine_id: data.machine_id, online: true, sources: data.sources || [] });
-                renderMachines();
-                break;
-            case 'audio_answer': {
-                const s = findSession(data.session_id);
-                if (!s || !s.pc) break;
-                const pc = s.pc;
-                pc.setRemoteDescription({ type: 'answer', sdp: data.sdp })
-                    .then(async () => {
-                        const queued = s.pendingIce;
-                        s.pendingIce = [];
-                        for (const c of queued) {
-                            try { await pc.addIceCandidate(c); } catch (e) { console.error(e); }
-                        }
-                    })
-                    .catch(e => { console.error('setRemoteDescription failed', e); endSession(s, 'Error'); });
-                break;
-            }
-            case 'audio_ice': {
-                const s = findSession(data.session_id);
-                if (!s || !s.pc) break;
-                if (s.pc.remoteDescription) {
-                    s.pc.addIceCandidate(data.candidate).catch(e => console.error(e));
-                } else {
-                    s.pendingIce.push(data.candidate);
-                }
-                break;
-            }
-            case 'audio_error': {
-                const s = findSession(data.session_id);
-                if (!s) break;
-                endSession(s, data.message || 'Error');
-                break;
-            }
-            }
-        }
-
-        async function showAudioMode(s) {
-            const pc = s.pc;
-            if (!pc) return;
-            try {
-                const stats = await pc.getStats();
-                if (s.pc !== pc) return;
-                const cands = new Map();
-                let pair = null;
-                stats.forEach(r => {
-                    if (r.type === 'local-candidate' || r.type === 'remote-candidate') {
-                        cands.set(r.id, r);
-                    }
-                });
-                stats.forEach(r => {
-                    if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) {
-                        pair = r;
-                    }
-                });
-                if (!pair) return;
-                const local = cands.get(pair.localCandidateId);
-                const remote = cands.get(pair.remoteCandidateId);
-                const relay = (local && local.candidateType === 'relay') || (remote && remote.candidateType === 'relay');
-                setSessionMode(s, relay ? 'relay' : 'direct');
-            } catch (e) {
-                console.error('getStats failed', e);
-            }
-        }
-
-        async function listenSelected() {
-            const machine = selectedMachine();
-            const source = machine && (machine.sources || []).find(s => s.id === audioSource.value);
-            if (!machine || !machine.online || !source) return;
-            const id = crypto.randomUUID();
-            const s = {
-                id,
-                machineId: machine.machine_id,
-                sourceId: source.id,
-                label: machineLabel(machine) + ' - ' + source.name + ' (' + source.kind + ')',
-                pc: null,
-                pendingIce: [],
-                statsTimer: null,
-                state: 'Connecting...',
-                mode: '',
-                row: null,
-                stateEl: null,
-                modeEl: null,
-                audioEl: null,
-            };
-            audio.sessions.push(s);
-            addSessionRow(s);
-
-            let iceServers = [];
-            try {
-                const resp = await fetch('/v1/turn-credentials');
-                if (resp.ok) {
-                    const cfg = await resp.json();
-                    iceServers = cfg.ice_servers || [];
-                }
-            } catch (e) {
-                console.warn('TURN credentials unavailable, using direct mode', e);
-            }
-            if (findSession(id) !== s) return;
-
-            const forceRelay = new URLSearchParams(location.search).get('relay') === '1';
-            if (forceRelay && !iceServers.some(s => (s.urls || []).some(u => /^turns?:/.test(u)))) {
-                endSession(s, 'TURN unavailable');
+    ws.onmessage = function (event) {
+        if (event.data === 'pong') return;
+        try {
+            const data = JSON.parse(event.data);
+            if (data.action === 'hello') {
+                state.clientId = data.client_id || '';
                 return;
             }
-            const pc = new RTCPeerConnection(forceRelay ? { iceServers, iceTransportPolicy: 'relay' } : { iceServers });
-            s.pc = pc;
-            pc.addTransceiver('audio', { direction: 'recvonly' });
-            pc.onicecandidate = e => {
-                if (!e.candidate || s.pc !== pc) return;
-                wsSendAudio({ action: 'audio_ice', session_id: id, candidate: e.candidate.toJSON() });
-            };
-            pc.ontrack = e => {
-                if (s.pc !== pc) return;
-                s.audioEl.srcObject = e.streams[0] || new MediaStream([e.track]);
-                s.audioEl.play().catch(e => console.warn('audio play failed', e));
-            };
-            pc.onconnectionstatechange = () => {
-                if (s.pc !== pc) return;
-                const st = pc.connectionState;
-                if (st === 'connected') {
-                    setSessionState(s, 'Connected');
-                    showAudioMode(s);
-                    if (s.statsTimer) clearInterval(s.statsTimer);
-                    s.statsTimer = setInterval(() => {
-                        if (s.pc === pc && pc.connectionState === 'connected') showAudioMode(s);
-                    }, 2000);
-                } else if (st === 'failed') {
-                    endSession(s, 'Failed');
-                } else if (st === 'disconnected') {
-                    if (s.statsTimer) { clearInterval(s.statsTimer); s.statsTimer = null; }
-                    setSessionState(s, 'Disconnected');
-                } else if (st === 'connecting') {
-                    setSessionState(s, 'Connecting...');
-                } else if (st === 'closed') {
-                    if (s.statsTimer) { clearInterval(s.statsTimer); s.statsTimer = null; }
-                    setSessionState(s, 'Stopped');
+            if (data.action === 'registered_machines') {
+                handleRegisteredMachines(data.machines || []);
+                return;
+            }
+            if (data.error && data.error !== '') {
+                addRow({ machine_id: data.machine_id || state.selectedId || '', kind: 'error', text: data.error });
+                return;
+            }
+            if (typeof data.action === 'string' && data.action.startsWith('audio_')) {
+                handleAudioMessage(data);
+                return;
+            }
+            if (data.action === 'chat') {
+                const own = !!state.clientId && data.client_id === state.clientId;
+                addRow({ machine_id: data.machine_id || '', kind: 'chat', text: data.text || '', own, ts: data.time });
+                return;
+            }
+            if (data.action === 'chat_error') {
+                addRow({ machine_id: data.machine_id || state.selectedId || '', kind: 'error', text: data.message || 'Chat message rejected.' });
+                return;
+            }
+            if (data.action === 'machine_event') {
+                addRow({ machine_id: data.machine_id || '', kind: 'system', text: data.text || '', ts: data.time });
+                return;
+            }
+            if (data.action === 'command_result') {
+                addRow({ machine_id: data.machine_id || '', kind: 'command', ok: !!data.ok, text: data.text || '', ts: data.time });
+                return;
+            }
+            if (data.action === 'screenshot') {
+                handleScreenshot(data);
+                return;
+            }
+            // Status reports use the raw Status JSON shape without an action.
+            if (!data.action && data.machine_id && data.time && typeof data.hostname === 'string') {
+                state.statusInfo.set(data.machine_id, data);
+                renderHeader();
+                const parts = [];
+                if (data.status) parts.push('status ' + data.status);
+                if (data.version) parts.push('version ' + data.version);
+                if (data.ip) parts.push('ip ' + data.ip + (data.country ? ' (' + data.country + ')' : ''));
+                addRow({ machine_id: data.machine_id, kind: 'status', text: 'Status report: ' + (parts.join(' - ') || 'received'), ts: data.time });
+                return;
+            }
+        } catch (e) {
+            // Non-JSON server text is below.
+        }
+        addRow({ machine_id: '', kind: 'system', text: event.data });
+    };
+
+    ws.onclose = function (event) {
+        if (state.ws !== ws) return;
+        if (state.pingTimer) { clearInterval(state.pingTimer); state.pingTimer = null; }
+        stopAllAudio(false);
+        const reason = event.reason || 'No reason provided';
+        addRow({ machine_id: '', kind: 'system', text: `Disconnected from WebSocket: code ${event.code}, reason: ${reason}` });
+        updateStatus('Disconnected');
+        if (event.code === 1000 || event.code >= 3000) return;
+
+        state.reconnectAttempts++;
+        const delay = Math.min(state.reconnectInterval * Math.pow(1.5, state.reconnectAttempts - 1), 30000);
+        addRow({ machine_id: '', kind: 'system', text: `Reconnecting in ${delay / 1000} s (attempt ${state.reconnectAttempts}).` });
+        window.setTimeout(() => { if (state.ws === ws) connectWebSocket(); }, delay);
+    };
+
+    ws.onerror = function (event) {
+        console.error('WebSocket error:', event);
+        addRow({ machine_id: '', kind: 'error', text: 'WebSocket error.' });
+    };
+}
+
+function closeConnection(code = 1000, reason = 'Client initiated close') {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+        addRow({ machine_id: '', kind: 'system', text: `Closing connection intentionally (code ${code}, reason: ${reason}).` });
+        state.ws.close(code, reason);
+    } else {
+        addRow({ machine_id: '', kind: 'system', text: 'WebSocket is not open to close.' });
+    }
+}
+
+function wsSend(obj) {
+    if (wsOpen()) state.ws.send(JSON.stringify(obj));
+}
+
+/* ---------- chat and commands ---------- */
+
+function sendChat() {
+    const m = selectedMachine();
+    const text = els.messageInput.value.trim();
+    if (!m || !m.online || !text) return;
+    if (!wsOpen()) {
+        addRow({ machine_id: m.machine_id, kind: 'error', text: 'Not connected to WebSocket.' });
+        return;
+    }
+    if (new TextEncoder().encode(text).length > MAX_CHAT_BYTES) {
+        addRow({ machine_id: m.machine_id, kind: 'error', text: 'Message is too long (max 4096 bytes).' });
+        return;
+    }
+    wsSend({ action: 'chat', machine_id: m.machine_id, text });
+    state.drafts.delete(m.machine_id);
+    pushHistory(text);
+    state.historyDraft = '';
+    els.messageInput.value = '';
+    autoGrow();
+}
+
+function pushHistory(text) {
+    state.history.push(text);
+    if (state.history.length > 20) state.history.shift();
+    state.historyIndex = 0;
+    try { window.localStorage.setItem(LS_HISTORY, JSON.stringify(state.history)); } catch (e) { console.error(e); }
+}
+
+function takeScreenshot() {
+    const m = selectedMachine();
+    if (!m || !m.online || !wsOpen()) return;
+    state.ws.send('screenshot machine_id=' + m.machine_id);
+}
+
+function handleScreenshot(data) {
+    const machineID = data.machine_id || '';
+    const raw = Array.isArray(data.data) ? data.data : [];
+    if (!raw.length) {
+        addRow({ machine_id: machineID, kind: 'system', text: 'No screenshot results found.' });
+        return;
+    }
+    const shots = raw.map(item => {
+        let url = '';
+        try {
+            if (item.image) url = base64ToBlobUrl(item.image, 'image/jpeg');
+        } catch (e) {
+            console.error('Failed to decode screenshot', e);
+        }
+        return {
+            display_index: item.display_index,
+            display_bounds: item.display_bounds,
+            error: item.error || '',
+            url,
+        };
+    });
+    addRow({
+        machine_id: machineID,
+        kind: 'screenshot',
+        hostname: data.hostname || '',
+        username: data.username || '',
+        shots,
+    });
+}
+
+function autoGrow() {
+    els.messageInput.style.height = 'auto';
+    els.messageInput.style.height = Math.min(els.messageInput.scrollHeight, 160) + 'px';
+}
+
+/* ---------- audio ---------- */
+
+function renderAudioPanel() {
+    const m = selectedMachine();
+    els.audioMachineLabel.textContent = m ? machineLabel(m) : 'No machine selected';
+    const prev = els.audioSource.value;
+    const sources = (m && m.sources) || [];
+    els.audioSource.innerHTML = '';
+    for (const s of sources) {
+        const opt = document.createElement('option');
+        opt.value = s.id;
+        opt.textContent = s.name + ' (' + s.kind + ')' + (s.is_default ? ' [default]' : '');
+        els.audioSource.appendChild(opt);
+    }
+    if (sources.some(s => s.id === prev)) {
+        els.audioSource.value = prev;
+    } else {
+        const def = sources.find(s => s.is_default) || sources[0];
+        if (def) els.audioSource.value = def.id;
+    }
+    els.audioEmpty.hidden = state.sessions.length > 0;
+    updateControls();
+}
+
+function findSession(id) {
+    return state.sessions.find(s => s.id === id);
+}
+
+function updateSessionRow(s) {
+    if (!s.stateEl) return;
+    s.stateEl.textContent = s.state;
+    s.modeEl.textContent = s.mode;
+    s.modeEl.className = 'mode-badge' + (s.mode ? ' ' + s.mode : '');
+    if (s.stopBtn) s.stopBtn.setAttribute('aria-label', 'Stop audio session ' + s.label);
+}
+
+function setSessionState(s, text) { s.state = text; updateSessionRow(s); }
+function setSessionMode(s, text) { s.mode = text; updateSessionRow(s); }
+
+function addSessionRow(s) {
+    const row = el('div', 'session');
+    const top = el('div', 'session-top');
+    const label = el('span', 'session-label', s.label);
+    const stateEl = el('span', 'session-state');
+    const modeEl = el('span', 'mode-badge');
+    const stopBtn = el('button', 'ghost-btn session-stop', 'Stop');
+    stopBtn.type = 'button';
+    stopBtn.addEventListener('click', () => stopSession(s.id, true));
+    const audioEl = document.createElement('audio');
+    audioEl.controls = true;
+    audioEl.autoplay = true;
+    top.append(label, stateEl, modeEl, stopBtn);
+    row.append(top, audioEl);
+    els.audioSessions.appendChild(row);
+    s.row = row;
+    s.stateEl = stateEl;
+    s.modeEl = modeEl;
+    s.stopBtn = stopBtn;
+    s.audioEl = audioEl;
+    els.audioEmpty.hidden = true;
+    updateSessionRow(s);
+    updateControls();
+}
+
+function endSession(s, stateText, sendStop = true) {
+    if (sendStop) wsSend({ action: 'audio_stop', session_id: s.id });
+    if (s.statsTimer) {
+        clearInterval(s.statsTimer);
+        s.statsTimer = null;
+    }
+    if (s.pc) {
+        const pc = s.pc;
+        s.pc = null;
+        try { pc.close(); } catch (e) { console.error(e); }
+    }
+    if (s.audioEl) s.audioEl.srcObject = null;
+    s.pendingIce = [];
+    setSessionState(s, stateText);
+    setSessionMode(s, '');
+}
+
+function stopSession(id, sendStop = true) {
+    const i = state.sessions.findIndex(s => s.id === id);
+    if (i < 0) return;
+    const s = state.sessions[i];
+    state.sessions.splice(i, 1);
+    if (sendStop) wsSend({ action: 'audio_stop', session_id: id });
+    if (s.pc || s.audioEl) endSession(s, s.state, false);
+    if (s.row) s.row.remove();
+    els.audioEmpty.hidden = state.sessions.length > 0;
+    updateControls();
+}
+
+function stopAllAudio(sendStop = true) {
+    for (const s of [...state.sessions]) stopSession(s.id, sendStop);
+}
+
+function handleAudioMessage(data) {
+    switch (data.action) {
+    case 'audio_machines':
+        setMachines(data.machines || []);
+        break;
+    case 'audio_sources':
+        upsertMachine({
+            machine_id: data.machine_id,
+            hostname: data.hostname || '',
+            username: data.username || '',
+            online: true,
+            sources: data.sources || [],
+        });
+        break;
+    case 'audio_answer': {
+        const s = findSession(data.session_id);
+        if (!s || !s.pc) break;
+        const pc = s.pc;
+        pc.setRemoteDescription({ type: 'answer', sdp: data.sdp })
+            .then(async () => {
+                const queued = s.pendingIce;
+                s.pendingIce = [];
+                for (const c of queued) {
+                    try { await pc.addIceCandidate(c); } catch (e) { console.error(e); }
                 }
-            };
-            try {
-                const offer = await pc.createOffer();
-                await pc.setLocalDescription(offer);
-                if (s.pc !== pc) return;
-                wsSendAudio({
-                    action: 'audio_offer',
-                    machine_id: machine.machine_id,
-                    source_id: source.id,
-                    session_id: id,
-                    sdp: offer.sdp,
-                });
-            } catch (e) {
-                console.error('createOffer failed', e);
-                endSession(s, 'Error');
-            }
+            })
+            .catch(e => { console.error('setRemoteDescription failed', e); endSession(s, 'Error'); });
+        break;
+    }
+    case 'audio_ice': {
+        const s = findSession(data.session_id);
+        if (!s || !s.pc) break;
+        if (s.pc.remoteDescription) {
+            s.pc.addIceCandidate(data.candidate).catch(e => console.error(e));
+        } else {
+            s.pendingIce.push(data.candidate);
         }
+        break;
+    }
+    case 'audio_error': {
+        const s = findSession(data.session_id);
+        if (!s) break;
+        endSession(s, data.message || 'Error', false);
+        break;
+    }
+    }
+}
 
-        audioMachine.addEventListener('change', renderSources);
-        window.addEventListener('beforeunload', () => stopAllAudio(true));
+async function showAudioMode(s) {
+    const pc = s.pc;
+    if (!pc) return;
+    try {
+        const stats = await pc.getStats();
+        if (s.pc !== pc) return;
+        const cands = new Map();
+        let pair = null;
+        stats.forEach(r => {
+            if (r.type === 'local-candidate' || r.type === 'remote-candidate') cands.set(r.id, r);
+        });
+        stats.forEach(r => {
+            if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) pair = r;
+        });
+        if (!pair) return;
+        const local = cands.get(pair.localCandidateId);
+        const remote = cands.get(pair.remoteCandidateId);
+        const relay = (local && local.candidateType === 'relay') || (remote && remote.candidateType === 'relay');
+        setSessionMode(s, relay ? 'relay' : 'direct');
+    } catch (e) {
+        console.error('getStats failed', e);
+    }
+}
 
-        function closeConnection(code = 1000, reason = "Client initiated close") {
-            if (ws && ws.readyState === WebSocket.OPEN) {
-                addMessage(`Closing connection intentionally (Code: ${code}, Reason: ${reason})...`, 'system');
-                ws.close(code, reason);
-            } else {
-                addMessage('WebSocket is not open to close.', 'system');
-            }
+async function listenSelected() {
+    const machine = selectedMachine();
+    const source = machine && (machine.sources || []).find(s => s.id === els.audioSource.value);
+    if (!machine || !machine.online || !source) return;
+    const id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 's' + Date.now();
+    const s = {
+        id,
+        machineId: machine.machine_id,
+        sourceId: source.id,
+        label: machineLabel(machine) + ' - ' + source.name + ' (' + source.kind + ')',
+        pc: null,
+        pendingIce: [],
+        statsTimer: null,
+        state: 'Connecting...',
+        mode: '',
+        row: null,
+        stateEl: null,
+        modeEl: null,
+        stopBtn: null,
+        audioEl: null,
+    };
+    state.sessions.push(s);
+    addSessionRow(s);
+
+    let iceServers = [];
+    try {
+        const resp = await fetch('/v1/turn-credentials');
+        if (resp.ok) {
+            const cfg = await resp.json();
+            iceServers = cfg.ice_servers || [];
         }
+    } catch (e) {
+        console.warn('TURN credentials unavailable, using direct mode', e);
+    }
+    if (findSession(id) !== s) return;
 
-        function addMessage(message, type) {
-            const div = document.createElement('div');
-            div.innerHTML = message;
-            div.setAttribute('style', 'padding: 16px 0;')
-            messagesDiv.appendChild(div);
-            messagesDiv.scrollTop = messagesDiv.scrollHeight;
-            console.log(`Message added: ${message.substring(0, 100)}`);
-
-            if (messagesDiv.children.length > 200) {
-                const el = messagesDiv.children[0];
-                el.querySelectorAll('img').forEach(function (img) {
-                    if (img.src.startsWith('blob:')) {
-                        URL.revokeObjectURL(img.src);
-                    }
-                });
-                messagesDiv.removeChild(el);
-            }
+    const forceRelay = new URLSearchParams(location.search).get('relay') === '1';
+    if (forceRelay && !iceServers.some(srv => (srv.urls || []).some(u => /^turns?:/.test(u)))) {
+        endSession(s, 'TURN unavailable', false);
+        return;
+    }
+    const pc = new RTCPeerConnection(forceRelay ? { iceServers, iceTransportPolicy: 'relay' } : { iceServers });
+    s.pc = pc;
+    pc.addTransceiver('audio', { direction: 'recvonly' });
+    pc.onicecandidate = e => {
+        if (!e.candidate || s.pc !== pc) return;
+        wsSend({ action: 'audio_ice', session_id: id, candidate: e.candidate.toJSON() });
+    };
+    pc.ontrack = e => {
+        if (s.pc !== pc) return;
+        s.audioEl.srcObject = e.streams[0] || new MediaStream([e.track]);
+        s.audioEl.play().catch(err => console.warn('audio play failed', err));
+    };
+    pc.onconnectionstatechange = () => {
+        if (s.pc !== pc) return;
+        const st = pc.connectionState;
+        if (st === 'connected') {
+            setSessionState(s, 'Connected');
+            showAudioMode(s);
+            if (s.statsTimer) clearInterval(s.statsTimer);
+            s.statsTimer = setInterval(() => {
+                if (s.pc === pc && pc.connectionState === 'connected') showAudioMode(s);
+            }, 2000);
+        } else if (st === 'failed') {
+            endSession(s, 'Failed');
+        } else if (st === 'disconnected') {
+            if (s.statsTimer) { clearInterval(s.statsTimer); s.statsTimer = null; }
+            setSessionState(s, 'Disconnected');
+        } else if (st === 'connecting') {
+            setSessionState(s, 'Connecting...');
+        } else if (st === 'closed') {
+            if (s.statsTimer) { clearInterval(s.statsTimer); s.statsTimer = null; }
+            setSessionState(s, 'Stopped');
         }
+    };
+    try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        if (s.pc !== pc) return;
+        wsSend({
+            action: 'audio_offer',
+            machine_id: machine.machine_id,
+            source_id: source.id,
+            session_id: id,
+            sdp: offer.sdp,
+        });
+    } catch (e) {
+        console.error('createOffer failed', e);
+        endSession(s, 'Error');
+    }
+}
 
-        function scrollToBottom() {
-            messagesDiv.scrollTop = messagesDiv.scrollHeight;
-        }
+/* ---------- events ---------- */
 
-        // Initial connection when the page loads
-        window.onload = connectWebSocket;
-    </script>
+els.search.addEventListener('input', renderMachines);
+els.closeBtn.addEventListener('click', () => closeConnection(1000, 'User initiated close'));
+els.screenshotBtn.addEventListener('click', takeScreenshot);
+els.sendBtn.addEventListener('click', sendChat);
+els.messageInput.addEventListener('input', autoGrow);
+els.messageInput.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        sendChat();
+        return;
+    }
+    if (event.key === 'Escape') {
+        els.messageInput.value = '';
+        state.historyIndex = 0;
+        state.historyDraft = '';
+        autoGrow();
+        return;
+    }
+    if (event.key === 'ArrowUp' && event.target.selectionStart === 0 && state.history.length > state.historyIndex) {
+        event.preventDefault();
+        if (state.historyIndex === 0) state.historyDraft = els.messageInput.value;
+        state.historyIndex++;
+        els.messageInput.value = state.history[state.history.length - state.historyIndex];
+        autoGrow();
+        window.setTimeout(() => els.messageInput.setSelectionRange(els.messageInput.value.length, els.messageInput.value.length), 0);
+    } else if (event.key === 'ArrowDown' && state.historyIndex > 0) {
+        event.preventDefault();
+        state.historyIndex--;
+        els.messageInput.value = state.historyIndex === 0
+            ? state.historyDraft
+            : state.history[state.history.length - state.historyIndex];
+        autoGrow();
+    }
+});
+els.audioSource.addEventListener('change', updateControls);
+els.audioListen.addEventListener('click', listenSelected);
+els.audioStopAll.addEventListener('click', () => stopAllAudio(true));
+window.addEventListener('beforeunload', () => stopAllAudio(true));
+
+/* ---------- start ---------- */
+
+applyDraft();
+renderMachines();
+renderHeader();
+renderMessages();
+renderAudioPanel();
+updateControls();
+loadStatus();
+window.setInterval(loadStatus, 30000);
+connectWebSocket();
+</script>
 </body>
 </html>

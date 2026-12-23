@@ -1,0 +1,395 @@
+// Functional test for server/static/index.html using a small DOM stub.
+// Run: node server/testdata/chat_page_test.mjs
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+
+class ClassList {
+  constructor(el) { this.el = el; }
+  _parts() { return this.el.className.split(/\s+/).filter(Boolean); }
+  add(...names) {
+    const parts = new Set(this._parts());
+    for (const n of names) parts.add(n);
+    this.el.className = [...parts].join(' ');
+  }
+  remove(...names) {
+    this.el.className = this._parts().filter(p => !names.includes(p)).join(' ');
+  }
+  contains(name) { return this._parts().includes(name); }
+}
+
+class El {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.className = '';
+    this.id = '';
+    this._text = '';
+    this._children = [];
+    this.attributes = {};
+    this.listeners = {};
+    this.style = {};
+    this.value = '';
+    this.disabled = false;
+    this.hidden = false;
+    this.scrollTop = 0;
+    this.scrollHeight = 100;
+    this.selectionStart = 0;
+    this.classList = new ClassList(this);
+  }
+  get children() { return this._children; }
+  get textContent() {
+    if (!this._children.length) return this._text;
+    return this._text + this._children.map(c => c.textContent).join('');
+  }
+  set textContent(v) { this._text = String(v); this._children = []; }
+  get innerHTML() { return this._html || ''; }
+  set innerHTML(v) { this._html = String(v); this._children = []; this._text = ''; }
+  appendChild(node) {
+    if (node && node._isFragment) {
+      for (const c of [...node._children]) { c._parent = this; this._children.push(c); }
+      node._children = [];
+      return node;
+    }
+    node._parent = this;
+    this._children.push(node);
+    return node;
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      if (typeof n === 'string') {
+        const t = new El('span');
+        t._text = n;
+        this._children.push(t);
+      } else {
+        this.appendChild(n);
+      }
+    }
+  }
+  remove() {
+    if (this._parent) this._parent._children = this._parent._children.filter(c => c !== this);
+  }
+  setAttribute(k, v) { this.attributes[k] = String(v); }
+  getAttribute(k) { return this.attributes[k]; }
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+  dispatch(type, event = {}) {
+    event.target = event.target || this;
+    event.preventDefault = event.preventDefault || (() => {});
+    for (const fn of this.listeners[type] || []) fn(event);
+  }
+  click() { this.dispatch('click'); }
+  focus() {}
+  setSelectionRange() {}
+  querySelector(sel) {
+    if (!sel.startsWith('.')) return null;
+    const name = sel.slice(1);
+    const walk = node => {
+      for (const c of node._children || []) {
+        if (c.classList && c.classList.contains(name)) return c;
+        const found = walk(c);
+        if (found) return found;
+      }
+      return null;
+    };
+    return walk(this);
+  }
+  querySelectorAll(sel) {
+    const byClass = sel.startsWith('.');
+    const name = byClass ? sel.slice(1) : sel.toUpperCase();
+    const out = [];
+    const walk = node => {
+      for (const c of node._children || []) {
+        if (byClass ? (c.classList && c.classList.contains(name)) : c.tagName === name) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+}
+
+class Fragment extends El {
+  constructor() { super('#fragment'); this._isFragment = true; }
+}
+
+function makeEnv() {
+  const byId = new Map();
+  const document = {
+    getElementById(id) {
+      if (!byId.has(id)) {
+        const e = new El('div');
+        e.id = id;
+        byId.set(id, e);
+      }
+      return byId.get(id);
+    },
+    createElement(tag) { return new El(tag); },
+    createElementNS(_ns, tag) { return new El(tag); },
+    createDocumentFragment() { return new Fragment(); },
+  };
+  const store = new Map();
+  const localStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: k => store.delete(k),
+  };
+  const sent = [];
+  const sockets = [];
+  class FakeWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSING = 2;
+    static CLOSED = 3;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      sockets.push(this);
+    }
+    send(data) { sent.push({ socket: this, data }); }
+    close() { this.readyState = 3; }
+  }
+  const fetchCalls = [];
+  const fetch = async (url) => {
+    fetchCalls.push(url);
+    if (String(url).startsWith('/v1/turn-credentials')) {
+      return { ok: true, json: async () => ({ ice_servers: [{ urls: ['stun:stun.example.org'] }] }) };
+    }
+    if (String(url).startsWith('/get-status')) {
+      return {
+        ok: true,
+        json: async () => ({
+          items: [{
+            machine_id: 'm1', hostname: 'host-a', username: 'alice', ip: '1.2.3.4',
+            country: 'TH', from: 'agent', status: 'online', version: '1.2.3',
+            time: '2026-12-23T10:00:00Z',
+          }],
+        }),
+      };
+    }
+    return { ok: false, json: async () => ({}) };
+  };
+  const timers = [];
+  const windowObj = {
+    localStorage,
+    location: { protocol: 'http:', host: 'chat.example', search: '' },
+    crypto: globalThis.crypto,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms, interval: false }); return timers.length; },
+    setInterval: (fn, ms) => { timers.push({ fn, ms, interval: true }); return timers.length; },
+    addEventListener(type, fn) { (windowListeners[type] ||= []).push(fn); },
+    open() {},
+  };
+  const windowListeners = {};
+  const context = {
+    window: windowObj,
+    document,
+    location: windowObj.location,
+    localStorage,
+    crypto: globalThis.crypto,
+    URL: { createObjectURL: () => 'blob:fake-' + Math.random().toString(16).slice(2), revokeObjectURL: () => {} },
+    Blob: globalThis.Blob,
+    atob: globalThis.atob,
+    TextEncoder: globalThis.TextEncoder,
+    URLSearchParams: globalThis.URLSearchParams,
+    WebSocket: FakeWebSocket,
+    fetch,
+    console,
+    setTimeout: windowObj.setTimeout,
+    setInterval: windowObj.setInterval,
+    clearInterval: () => {},
+    clearTimeout: () => {},
+  };
+  context.globalThis = context;
+  return { byId, document, localStorage, sent, sockets, fetchCalls, context, windowObj, timers, windowListeners };
+}
+
+const html = fs.readFileSync(new URL('../static/index.html', import.meta.url), 'utf8');
+assert.ok(html.includes('aria-label="Send message"'), 'send button has aria-label for mobile');
+const match = html.match(/<script>([\s\S]*)<\/script>/);
+assert.ok(match, 'inline script found');
+
+const env = makeEnv();
+vm.runInNewContext(match[1], env.context);
+
+const $ = id => env.byId.get(id);
+const socket = env.sockets[0];
+assert.ok(socket, 'websocket created on load');
+assert.equal(socket.url, 'ws://chat.example/ws?b=true');
+
+// Open: status becomes connected, audio_list is requested.
+socket.onopen();
+assert.equal($('connectionStatus').textContent, 'Connected');
+assert.ok(env.sent.some(m => m.data === JSON.stringify({ action: 'audio_list' })));
+assert.equal($('screenshotBtn').disabled, true, 'no machine yet');
+
+const sendJSON = obj => socket.onmessage({ data: JSON.stringify(obj) });
+const findMachineButton = name => $('machineList').children.find(b => b.textContent.includes(name));
+sendJSON({ action: 'hello', client_id: 'server-1' });
+
+// Machines arrive: online first, auto-select online machine.
+sendJSON({
+  action: 'audio_machines',
+  machines: [
+    { machine_id: 'm2', hostname: 'host-b', username: 'bob', online: false, sources: [] },
+    { machine_id: 'm1', hostname: 'host-a', username: 'alice', online: true, sources: [
+      { id: 'ep1', name: 'Mic', kind: 'input', is_default: true },
+      { id: 'ep2', name: 'Speakers', kind: 'output', is_default: false },
+    ] },
+  ],
+});
+const machineButtons = () => $('machineList').children;
+assert.equal(machineButtons().length, 2);
+assert.equal(findMachineButton('alice@host-a').classList.contains('selected'), true, 'online machine selected by default');
+assert.equal($('machineName').textContent, 'alice@host-a');
+assert.equal($('machinePill').textContent, 'Online');
+assert.equal($('screenshotBtn').disabled, false);
+assert.equal($('messageInput').disabled, false);
+assert.equal($('audioSource').children.length, 2);
+assert.equal($('audioSource').value, 'ep1');
+assert.equal($('audioListen').disabled, false);
+
+// Drafts stay per machine and switching machines never sends the wrong draft.
+$('messageInput').value = 'draft for m1';
+// Click offline machine: controls disable and audio panel reflects it.
+findMachineButton('bob@host-b').click();
+assert.equal($('machineName').textContent, 'bob@host-b');
+assert.equal($('machinePill').textContent, 'Offline');
+assert.equal($('screenshotBtn').disabled, true);
+assert.equal($('messageInput').disabled, true);
+assert.equal($('messageInput').value, '', 'm2 has no draft');
+assert.equal($('audioSource').disabled, true);
+assert.equal($('commandHint').textContent, 'Machine is offline.');
+findMachineButton('alice@host-a').click();
+assert.equal($('machineName').textContent, 'alice@host-a');
+assert.equal($('messageInput').value, 'draft for m1', 'draft restored on return');
+
+// Registered machine without audio helper is visible in the sidebar.
+sendJSON({ action: 'registered_machines', machines: [{ machine_id: 'm3', hostname: 'host-c', username: 'carol' }] });
+assert.equal(machineButtons().length, 3);
+const carol = findMachineButton('carol@host-c');
+assert.ok(carol, 'registered-only machine shown');
+carol.click();
+assert.equal($('machineName').textContent, 'carol@host-c');
+assert.equal($('machinePill').textContent, 'Online');
+assert.equal($('screenshotBtn').disabled, false, 'registered machine supports screenshot');
+assert.equal($('audioSource').disabled, true, 'registered-only machine has no audio source');
+findMachineButton('alice@host-a').click();
+
+// Per-machine chat: send, get echo, and filter out another machine chat.
+$('messageInput').value = 'hello machine';
+$('messageInput').dispatch('keydown', { key: 'Enter', shiftKey: false });
+const chatSent = env.sent.map(m => { try { return JSON.parse(m.data); } catch { return null; } }).find(d => d && d.action === 'chat');
+assert.ok(chatSent, 'chat message sent');
+assert.equal(chatSent.machine_id, 'm1');
+assert.equal(chatSent.text, 'hello machine');
+assert.equal(chatSent.client_id, undefined, 'client id is assigned by the server');
+assert.equal($('messageInput').value, '');
+
+sendJSON({ action: 'chat', machine_id: 'm1', text: 'hello machine', client_id: 'server-1', time: '2026-12-23T10:01:00Z' });
+sendJSON({ action: 'chat', machine_id: 'm2', text: 'other machine only', client_id: 'other', time: '2026-12-23T10:02:00Z' });
+const texts = () => $('messages').children.map(c => c.textContent).join('|');
+assert.ok(texts().includes('hello machine'));
+assert.ok(!texts().includes('other machine only'), 'other machine chat filtered out');
+const ownBubbles = $('messages').querySelectorAll('.msg');
+assert.ok(ownBubbles.some(n => n.classList.contains('own')));
+
+// Switch to m2: its message is visible, m1 history hidden.
+findMachineButton('bob@host-b').click();
+assert.ok(texts().includes('other machine only'));
+assert.ok(!texts().includes('hello machine'));
+findMachineButton('alice@host-a').click();
+
+// Screenshot command and result rendering.
+$('screenshotBtn').click();
+assert.ok(env.sent.some(m => m.data === 'screenshot machine_id=m1'));
+sendJSON({
+  action: 'screenshot', machine_id: 'm1', hostname: 'host-a', username: 'alice',
+  data: [{ display_index: 0, display_bounds: { x: 0, y: 0, w: 1920, h: 1080 }, image: 'data:image/jpeg;base64,/9j/4AAQ' }],
+});
+const shots = $('messages').querySelectorAll('.shot-card');
+assert.equal(shots.length, 1);
+const img = $('messages').querySelectorAll('img').find(i => i.src && i.src.startsWith('blob:'));
+assert.ok(img, 'screenshot image rendered');
+assert.ok(img.alt.includes('host-a'), 'image has alt text');
+
+// Command result failure and chat error show as error rows.
+sendJSON({ action: 'command_result', machine_id: 'm1', ok: false, text: 'Machine ID not found', time: '2026-12-23T10:03:00Z' });
+assert.ok(texts().includes('Machine ID not found'));
+sendJSON({ action: 'chat_error', machine_id: 'm1', message: 'chat message is empty, too long, or has no machine' });
+assert.ok(texts().includes('chat message is empty'));
+
+// Status report broadcast updates header telemetry and feed.
+sendJSON({
+  machine_id: 'm1', hostname: 'host-a', username: 'alice', ip: '5.6.7.8',
+  country: 'TH', from: 'agent', status: 'online', version: '9.9.9',
+  time: '2026-12-23T10:05:00Z',
+});
+const telemetry = $('machineTelemetry').textContent;
+assert.ok(telemetry.includes('5.6.7.8'), 'telemetry shows IP');
+assert.ok(telemetry.includes('9.9.9'), 'telemetry shows version');
+assert.ok(texts().includes('Status report'));
+
+// An older HTTP status page must not overwrite the newer WebSocket report.
+findMachineButton('bob@host-b').click();
+findMachineButton('alice@host-a').click();
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.ok($('machineTelemetry').textContent.includes('5.6.7.8'), 'newer status kept after fetch');
+
+// Audio: listen starts a session and shows direct/relay mode from stats.
+const pcInstances = [];
+let pcStats = new Map();
+class FakePC {
+  constructor(cfg) { this.cfg = cfg; this.connectionState = 'new'; pcInstances.push(this); }
+  addTransceiver() {}
+  async createOffer() { return { sdp: 'offer-sdp' }; }
+  async setLocalDescription() {}
+  async setRemoteDescription() { this.remoteDescription = true; }
+  async addIceCandidate() {}
+  close() { this.connectionState = 'closed'; }
+  async getStats() { return pcStats; }
+}
+env.context.RTCPeerConnection = FakePC;
+const statsFor = type => new Map([
+  ['l1', { id: 'l1', type: 'local-candidate', candidateType: type }],
+  ['r1', { id: 'r1', type: 'remote-candidate', candidateType: 'host' }],
+  ['p1', { id: 'p1', type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'l1', remoteCandidateId: 'r1' }],
+]);
+const ticks = async () => { await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)); };
+$('audioListen').click();
+await ticks();
+await ticks();
+const offer = env.sent.map(m => { try { return JSON.parse(m.data); } catch { return null; } }).find(d => d && d.action === 'audio_offer');
+assert.ok(offer, 'audio offer sent');
+assert.equal(offer.machine_id, 'm1');
+assert.equal(offer.source_id, 'ep1');
+assert.equal($('audioSessions').children.length, 1);
+
+const pc = pcInstances[0];
+sendJSON({ action: 'audio_answer', session_id: offer.session_id, sdp: 'answer-sdp' });
+await ticks();
+assert.equal(pc.remoteDescription, true, 'answer applied');
+pcStats = statsFor('host');
+pc.connectionState = 'connected';
+pc.onconnectionstatechange();
+await ticks();
+assert.equal($('audioSessions').querySelectorAll('.mode-badge')[0].textContent, 'direct', 'direct mode shown');
+
+const modeTimer = env.timers.filter(t => t.interval && t.ms === 2000).pop();
+assert.ok(modeTimer, 'stats poll interval created');
+pcStats = statsFor('relay');
+modeTimer.fn();
+await ticks();
+assert.equal($('audioSessions').querySelectorAll('.mode-badge')[0].textContent, 'relay', 'relay mode shown');
+
+// Failure: helper disconnect error ends session state.
+sendJSON({ action: 'audio_error', session_id: offer.session_id, message: 'helper disconnected' });
+const session = $('audioSessions').children[0].textContent;
+assert.ok(session.includes('helper disconnected'), 'session shows error state');
+
+// Stop session removes row and sends one audio_stop.
+const stopBtn = $('audioSessions').querySelectorAll('.session-stop')[0];
+stopBtn.click();
+assert.equal($('audioSessions').children.length, 0);
+const stopCount = env.sent.filter(m => { try { return JSON.parse(m.data).action === 'audio_stop'; } catch { return false; } }).length;
+assert.equal(stopCount, 1, 'one audio_stop sent');
+
+console.log('chat_page_test: all assertions passed');

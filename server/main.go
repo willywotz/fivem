@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +38,7 @@ var (
 	wsConnections               = make(map[*wsConn]bool)
 	wsConnectionsMutex          = &sync.Mutex{}
 	wsConnectionsMachineID      = make(map[string]*wsConn)
+	wsMachineInfo               = make(map[string]registeredMachine)
 	wsConnectionsMachineIDMutex = &sync.Mutex{}
 	wsChannel                   = make(chan Message, 100)
 	audioRelay                  = newAudioHub()
@@ -51,7 +55,7 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 		log.Printf("failed to upgrade connection: %v", err)
 		return
 	}
-	c := &wsConn{Conn: raw}
+	c := &wsConn{Conn: raw, id: newConnID()}
 	browser := r.URL.Query().Get("b") == "true"
 	defer func() {
 		wsConnectionsMutex.Lock()
@@ -60,6 +64,19 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 		audioRelay.Disconnect(c)
 		if browser {
 			audioRelay.removeBrowser(c)
+		}
+		wsConnectionsMachineIDMutex.Lock()
+		removed := false
+		for id, conn := range wsConnectionsMachineID {
+			if conn == c {
+				delete(wsConnectionsMachineID, id)
+				delete(wsMachineInfo, id)
+				removed = true
+			}
+		}
+		wsConnectionsMachineIDMutex.Unlock()
+		if removed {
+			broadcastRegisteredMachines()
 		}
 		_ = c.Close()
 	}()
@@ -96,6 +113,8 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 	wsConnectionsMutex.Unlock()
 	if browser {
 		audioRelay.addBrowser(c)
+		_ = c.WriteJSON(helloMessage{Action: "hello", ClientID: c.id})
+		_ = c.WriteJSON(registeredMachines{Action: "registered_machines", Machines: registeredMachineList()})
 	}
 	log.Printf("Client connected from %s", r.RemoteAddr)
 
@@ -137,6 +156,7 @@ func handleText(c *wsConn, p []byte) {
 		MachineID string `json:"machine_id"`
 		Hostname  string `json:"hostname"`
 		Username  string `json:"username"`
+		Text      string `json:"text"`
 
 		Data  any    `json:"data"`
 		Error string `json:"error"`
@@ -148,21 +168,33 @@ func handleText(c *wsConn, p []byte) {
 	if data.Action == "register" && data.MachineID != "" {
 		wsConnectionsMachineIDMutex.Lock()
 		wsConnectionsMachineID[data.MachineID] = c
+		wsMachineInfo[data.MachineID] = registeredMachine{MachineID: data.MachineID, Hostname: data.Hostname, Username: data.Username}
 		wsConnectionsMachineIDMutex.Unlock()
 		log.Printf("Registered machine ID: %s", data.MachineID)
-		wsChannel <- Message{
-			Type: websocket.TextMessage,
-			Data: bytes.NewBufferString(fmt.Sprintf("Machine %s registered with hostname %s, username %s", data.MachineID, data.Hostname, data.Username)),
-		}
+		broadcastJSON(machineEvent{
+			Action:    "machine_event",
+			Event:     "register",
+			MachineID: data.MachineID,
+			Text:      fmt.Sprintf("Machine %s registered with hostname %s, username %s", data.MachineID, data.Hostname, data.Username),
+			Time:      nowRFC3339(),
+		})
+		broadcastRegisteredMachines()
 	} else if data.Action == "unregister" && data.MachineID != "" {
 		wsConnectionsMachineIDMutex.Lock()
 		delete(wsConnectionsMachineID, data.MachineID)
+		delete(wsMachineInfo, data.MachineID)
 		wsConnectionsMachineIDMutex.Unlock()
 		log.Printf("Unregistered machine ID: %s", data.MachineID)
-		wsChannel <- Message{
-			Type: websocket.TextMessage,
-			Data: bytes.NewBufferString(fmt.Sprintf("Machine %s unregistered", data.MachineID)),
-		}
+		broadcastJSON(machineEvent{
+			Action:    "machine_event",
+			Event:     "unregister",
+			MachineID: data.MachineID,
+			Text:      fmt.Sprintf("Machine %s unregistered", data.MachineID),
+			Time:      nowRFC3339(),
+		})
+		broadcastRegisteredMachines()
+	} else if data.Action == "chat" {
+		handleChat(c, data.MachineID, data.Text)
 	} else if data.Action == "screenshot" {
 		log.Printf("Received screenshot data from %s, %s, %s", data.MachineID, data.Hostname, data.Username)
 		wsChannel <- Message{
@@ -172,10 +204,135 @@ func handleText(c *wsConn, p []byte) {
 	}
 }
 
+const maxChatBytes = 4096
+const maxMachineIDBytes = 128
+
+func newConnID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+type helloMessage struct {
+	Action   string `json:"action"`
+	ClientID string `json:"client_id"`
+}
+
+type registeredMachine struct {
+	MachineID string `json:"machine_id"`
+	Hostname  string `json:"hostname"`
+	Username  string `json:"username"`
+}
+
+type registeredMachines struct {
+	Action   string              `json:"action"`
+	Machines []registeredMachine `json:"machines"`
+}
+
+type machineEvent struct {
+	Action    string `json:"action"`
+	Event     string `json:"event"`
+	MachineID string `json:"machine_id"`
+	Text      string `json:"text"`
+	Time      string `json:"time"`
+}
+
+type chatMessage struct {
+	Action    string `json:"action"`
+	MachineID string `json:"machine_id"`
+	ClientID  string `json:"client_id,omitempty"`
+	Text      string `json:"text"`
+	Time      string `json:"time"`
+}
+
+type commandResult struct {
+	Action    string `json:"action"`
+	MachineID string `json:"machine_id"`
+	OK        bool   `json:"ok"`
+	Text      string `json:"text"`
+	Time      string `json:"time"`
+}
+
+type chatError struct {
+	Action    string `json:"action"`
+	MachineID string `json:"machine_id"`
+	Message   string `json:"message"`
+}
+
+func nowRFC3339() string {
+	return time.Now().UTC().Format(time.RFC3339)
+}
+
+func broadcastJSON(v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		log.Printf("failed to encode broadcast: %v", err)
+		return
+	}
+	wsChannel <- Message{Type: websocket.TextMessage, Data: bytes.NewBuffer(b)}
+}
+
+func registeredMachineList() []registeredMachine {
+	wsConnectionsMachineIDMutex.Lock()
+	defer wsConnectionsMachineIDMutex.Unlock()
+	list := make([]registeredMachine, 0, len(wsMachineInfo))
+	for _, m := range wsMachineInfo {
+		list = append(list, m)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].MachineID < list[j].MachineID })
+	return list
+}
+
+func broadcastRegisteredMachines() {
+	broadcastJSON(registeredMachines{Action: "registered_machines", Machines: registeredMachineList()})
+}
+
+func writeCommandResult(c *wsConn, machineID string, ok bool, text string) {
+	if err := c.WriteJSON(commandResult{
+		Action:    "command_result",
+		MachineID: machineID,
+		OK:        ok,
+		Text:      text,
+		Time:      nowRFC3339(),
+	}); err != nil {
+		log.Printf("failed to write command result: %v", err)
+	}
+}
+
+func handleChat(c *wsConn, machineID, raw string) {
+	text := strings.TrimSpace(raw)
+	if machineID == "" || len(machineID) > maxMachineIDBytes || text == "" || len(text) > maxChatBytes {
+		if err := c.WriteJSON(chatError{
+			Action:    "chat_error",
+			MachineID: machineID,
+			Message:   "chat message is empty, too long, or has no machine",
+		}); err != nil {
+			log.Printf("failed to write chat error: %v", err)
+		}
+		return
+	}
+	msg := chatMessage{
+		Action:    "chat",
+		MachineID: machineID,
+		ClientID:  c.id,
+		Text:      text,
+		Time:      nowRFC3339(),
+	}
+	broadcastJSON(msg)
+	wsConnectionsMachineIDMutex.Lock()
+	target := wsConnectionsMachineID[machineID]
+	wsConnectionsMachineIDMutex.Unlock()
+	if target != nil && target != c {
+		if err := target.WriteJSON(msg); err != nil {
+			log.Printf("failed to forward chat to %s: %v", machineID, err)
+		}
+	}
+}
+
 func handleScreenshotCommand(c *wsConn, p []byte) {
 	parts := strings.Split(string(p), " ")
 	if len(parts) < 2 || len(parts[1]) < 3 {
-		_ = c.WriteMessage(websocket.TextMessage, []byte("Invalid screenshot command"))
+		writeCommandResult(c, "", false, "Invalid screenshot command")
 		return
 	}
 	if strings.HasPrefix(parts[1], "all") {
@@ -183,32 +340,36 @@ func handleScreenshotCommand(c *wsConn, p []byte) {
 		for machineID, targetConn := range wsConnectionsMachineID {
 			if err := targetConn.WriteMessage(websocket.TextMessage, []byte("take_screenshot")); err != nil {
 				log.Printf("Error sending screenshot command to machine ID %s: %v", machineID, err)
-				_ = c.WriteMessage(websocket.TextMessage, []byte("Failed to send screenshot command to machine ID "+machineID))
+				writeCommandResult(c, machineID, false, "Failed to send screenshot command to machine ID "+machineID)
 				continue
 			}
-			_ = c.WriteMessage(websocket.TextMessage, []byte("Screenshot command sent to machine ID "+machineID))
+			writeCommandResult(c, machineID, true, "Screenshot command sent to machine ID "+machineID)
 		}
 		wsConnectionsMachineIDMutex.Unlock()
 		return
 	}
-	if strings.HasPrefix(parts[1], "machine_id") && len(parts[1]) >= 11 {
+	if strings.HasPrefix(parts[1], "machine_id=") {
 		targetMachineID := parts[1][11:]
+		if targetMachineID == "" {
+			writeCommandResult(c, "", false, "Invalid screenshot command")
+			return
+		}
 		wsConnectionsMachineIDMutex.Lock()
 		targetConn, exists := wsConnectionsMachineID[targetMachineID]
 		wsConnectionsMachineIDMutex.Unlock()
 		if !exists {
-			_ = c.WriteMessage(websocket.TextMessage, []byte("Machine ID not found"))
+			writeCommandResult(c, targetMachineID, false, "Machine ID not found")
 			return
 		}
 		if err := targetConn.WriteMessage(websocket.TextMessage, []byte("take_screenshot")); err != nil {
 			log.Printf("Error sending screenshot command to machine ID %s: %v", targetMachineID, err)
-			_ = c.WriteMessage(websocket.TextMessage, []byte("Failed to send screenshot command"))
+			writeCommandResult(c, targetMachineID, false, "Failed to send screenshot command")
 			return
 		}
-		_ = c.WriteMessage(websocket.TextMessage, []byte("Screenshot command sent to machine ID "+targetMachineID))
+		writeCommandResult(c, targetMachineID, true, "Screenshot command sent to machine ID "+targetMachineID)
 		return
 	}
-	_ = c.WriteMessage(websocket.TextMessage, []byte("Invalid screenshot command"))
+	writeCommandResult(c, "", false, "Invalid screenshot command")
 }
 
 type Status struct {

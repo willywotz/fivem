@@ -9,6 +9,7 @@ import (
 // wsConn makes concurrent writes safe: gorilla allows only one writer at a time.
 type wsConn struct {
 	*websocket.Conn
+	id string
 	mu sync.Mutex
 }
 
