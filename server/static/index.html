@@ -29,12 +29,30 @@
         .status-connected { background-color: green; }
         .status-disconnected { background-color: red; }
         .status-reconnecting { background-color: orange; }
+        .audio-panel {
+            max-width: 800px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 10px;
+        }
+        .audio-panel audio { width: 100%; }
     </style>
 </head>
 <body>
     <h1>Go WebSocket Demo <span id="connectionStatus" class="status-disconnected">Disconnected</span></h1>
     <p>This client will connect to <code>wss://fivem-tools.willywotz.com/ws</code> (or <code>wss://</code>).</p>
     <div id="messages"></div>
+    <div class="audio-panel">
+        <select id="audioMachine"></select>
+        <select id="audioSource"></select>
+        <button id="audioListen" onclick="listenSelected()">Listen</button>
+        <button id="audioStop" onclick="stopAudio()">Stop</button>
+        <span id="audioState">Stopped</span>
+        <span id="audioMode"></span>
+        <audio id="audioPlayer" controls autoplay></audio>
+    </div>
     <div style="max-width: 800px;display: flex;justify-content: space-between;gap: 16px;">
         <input type="text" id="messageInput" placeholder="Type a message...">
         <button onclick="sendMessage()">Send</button>
@@ -121,6 +139,7 @@
 
                 wsAlive = true; // Set alive flag
                 setInterval(() => wsAlive && ws.send("ping"), 5000);
+                wsSendAudio({ action: 'audio_list' });
             };
 
             ws.onmessage = function (event) {
@@ -134,6 +153,10 @@
                     if (data.error && data.error !== '') {
                         addMessage(`Error: ${data.error}`, 'error');
                         return
+                    }
+                    if (typeof data.action === 'string' && data.action.startsWith('audio_')) {
+                        handleAudioMessage(data);
+                        return;
                     }
                     if (data.action === 'screenshot') {
                         var results = data.data || [];
@@ -157,6 +180,7 @@
 
             ws.onclose = function(event) {
                 wsAlive = false; // Clear alive flag
+                stopAudio(false);
 
                 let reason = event.reason || 'No reason provided';
                 let message = `Disconnected from WebSocket: Code ${event.code}, Reason: ${reason}`;
@@ -258,6 +282,246 @@
                 }
             }
         });
+
+        const audio = {
+            machines: [],
+            pc: null,
+            sessionId: null,
+            pendingIce: [],
+            statsTimer: null,
+        };
+        const audioMachine = document.getElementById('audioMachine');
+        const audioSource = document.getElementById('audioSource');
+        const audioListen = document.getElementById('audioListen');
+        const audioState = document.getElementById('audioState');
+        const audioMode = document.getElementById('audioMode');
+        const audioPlayer = document.getElementById('audioPlayer');
+
+        function wsSendAudio(obj) {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify(obj));
+            }
+        }
+
+        function setAudioState(text) { audioState.textContent = text; }
+        function setAudioMode(text) { audioMode.textContent = text; }
+
+        function selectedMachine() {
+            return audio.machines.find(m => m.machine_id === audioMachine.value);
+        }
+
+        function renderSources() {
+            const prev = audioSource.value;
+            audioSource.innerHTML = '';
+            const machine = selectedMachine();
+            const sources = (machine && machine.sources) || [];
+            for (const s of sources) {
+                const opt = document.createElement('option');
+                opt.value = s.id;
+                opt.textContent = s.name + ' (' + s.kind + ')' + (s.is_default ? ' [default]' : '');
+                audioSource.appendChild(opt);
+            }
+            if (sources.some(s => s.id === prev)) {
+                audioSource.value = prev;
+            }
+            updateListenButton();
+        }
+
+        function renderMachines() {
+            const prev = audioMachine.value;
+            audioMachine.innerHTML = '';
+            for (const m of audio.machines) {
+                const opt = document.createElement('option');
+                opt.value = m.machine_id;
+                opt.textContent = m.machine_id + (m.online ? '' : ' (offline)');
+                audioMachine.appendChild(opt);
+            }
+            if (audio.machines.some(m => m.machine_id === prev)) {
+                audioMachine.value = prev;
+            }
+            renderSources();
+        }
+
+        function updateListenButton() {
+            const machine = selectedMachine();
+            audioListen.disabled = !machine || !machine.online || !audioSource.value;
+        }
+
+        function upsertMachine(machine) {
+            const i = audio.machines.findIndex(m => m.machine_id === machine.machine_id);
+            if (i >= 0) {
+                audio.machines[i] = machine;
+            } else {
+                audio.machines.push(machine);
+            }
+        }
+
+        function handleAudioMessage(data) {
+            switch (data.action) {
+            case 'audio_machines':
+                audio.machines = data.machines || [];
+                renderMachines();
+                break;
+            case 'audio_sources':
+                upsertMachine({ machine_id: data.machine_id, online: true, sources: data.sources || [] });
+                renderMachines();
+                break;
+            case 'audio_answer':
+                if (audio.pc && data.session_id === audio.sessionId) {
+                    const pc = audio.pc;
+                    pc.setRemoteDescription({ type: 'answer', sdp: data.sdp })
+                        .then(async () => {
+                            const queued = audio.pendingIce;
+                            audio.pendingIce = [];
+                            for (const c of queued) {
+                                try { await pc.addIceCandidate(c); } catch (e) { console.error(e); }
+                            }
+                        })
+                        .catch(e => { console.error('setRemoteDescription failed', e); stopAudio(true); setAudioState('Error'); });
+                }
+                break;
+            case 'audio_ice':
+                if (audio.pc && data.session_id === audio.sessionId) {
+                    if (audio.pc.remoteDescription) {
+                        audio.pc.addIceCandidate(data.candidate).catch(e => console.error(e));
+                    } else {
+                        audio.pendingIce.push(data.candidate);
+                    }
+                }
+                break;
+            case 'audio_error':
+                if (!audio.sessionId || data.session_id === audio.sessionId) {
+                    stopAudio(false);
+                    setAudioState(data.message || 'Error');
+                }
+                break;
+            }
+        }
+
+        async function showAudioMode() {
+            const pc = audio.pc;
+            if (!pc) return;
+            try {
+                const stats = await pc.getStats();
+                const cands = new Map();
+                let pair = null;
+                stats.forEach(r => {
+                    if (r.type === 'local-candidate' || r.type === 'remote-candidate') {
+                        cands.set(r.id, r);
+                    }
+                });
+                stats.forEach(r => {
+                    if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) {
+                        pair = r;
+                    }
+                });
+                if (!pair) return;
+                const local = cands.get(pair.localCandidateId);
+                const remote = cands.get(pair.remoteCandidateId);
+                const relay = (local && local.candidateType === 'relay') || (remote && remote.candidateType === 'relay');
+                setAudioMode(relay ? 'relay' : 'direct');
+            } catch (e) {
+                console.error('getStats failed', e);
+            }
+        }
+
+        function stopAudio(sendStop = true) {
+            if (sendStop && audio.sessionId) {
+                wsSendAudio({ action: 'audio_stop', session_id: audio.sessionId });
+            }
+            if (audio.statsTimer) {
+                clearInterval(audio.statsTimer);
+                audio.statsTimer = null;
+            }
+            if (audio.pc) {
+                try { audio.pc.close(); } catch (e) { console.error(e); }
+            }
+            audio.pc = null;
+            audioPlayer.srcObject = null;
+            audio.sessionId = null;
+            audio.pendingIce = [];
+            setAudioState('Stopped');
+            setAudioMode('');
+        }
+
+        async function listenSelected() {
+            const machine = selectedMachine();
+            const source = machine && (machine.sources || []).find(s => s.id === audioSource.value);
+            if (!machine || !machine.online || !source) return;
+            stopAudio(true);
+            const id = crypto.randomUUID();
+            audio.sessionId = id;
+            setAudioState('Connecting...');
+            setAudioMode('');
+
+            let iceServers = [];
+            try {
+                const resp = await fetch('/v1/turn-credentials');
+                if (resp.ok) {
+                    const cfg = await resp.json();
+                    iceServers = cfg.ice_servers || [];
+                }
+            } catch (e) {
+                console.warn('TURN credentials unavailable, using direct mode', e);
+            }
+            if (audio.sessionId !== id) return;
+
+            const pc = new RTCPeerConnection({ iceServers });
+            audio.pc = pc;
+            pc.addTransceiver('audio', { direction: 'recvonly' });
+            pc.onicecandidate = e => {
+                if (!e.candidate || audio.sessionId !== id) return;
+                wsSendAudio({ action: 'audio_ice', session_id: id, candidate: e.candidate.toJSON() });
+            };
+            pc.ontrack = e => {
+                if (audio.sessionId !== id) return;
+                audioPlayer.srcObject = e.streams[0] || new MediaStream([e.track]);
+                audioPlayer.play().catch(e => console.warn('audio play failed', e));
+            };
+            pc.onconnectionstatechange = () => {
+                if (audio.pc !== pc) return;
+                const st = pc.connectionState;
+                if (st === 'connected') {
+                    setAudioState('Connected');
+                    showAudioMode();
+                    if (audio.statsTimer) clearInterval(audio.statsTimer);
+                    audio.statsTimer = setInterval(() => {
+                        if (audio.pc === pc && pc.connectionState === 'connected') showAudioMode();
+                    }, 2000);
+                } else if (st === 'failed') {
+                    setAudioState('Failed');
+                    stopAudio(true);
+                    setAudioState('Failed');
+                } else if (st === 'disconnected') {
+                    if (audio.statsTimer) { clearInterval(audio.statsTimer); audio.statsTimer = null; }
+                    setAudioState('Disconnected');
+                } else if (st === 'connecting') {
+                    setAudioState('Connecting...');
+                } else if (st === 'closed') {
+                    if (audio.statsTimer) { clearInterval(audio.statsTimer); audio.statsTimer = null; }
+                    setAudioState('Stopped');
+                }
+            };
+            try {
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+                if (audio.pc !== pc || audio.sessionId !== id) return;
+                wsSendAudio({
+                    action: 'audio_offer',
+                    machine_id: machine.machine_id,
+                    source_id: source.id,
+                    session_id: id,
+                    sdp: offer.sdp,
+                });
+            } catch (e) {
+                console.error('createOffer failed', e);
+                stopAudio(true);
+                setAudioState('Error');
+            }
+        }
+
+        audioMachine.addEventListener('change', renderSources);
+        window.addEventListener('beforeunload', () => stopAudio(true));
 
         function closeConnection(code = 1000, reason = "Client initiated close") {
             if (ws && ws.readyState === WebSocket.OPEN) {

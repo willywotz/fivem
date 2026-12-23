@@ -64,6 +64,9 @@ func main() {
 		case "-screenshot":
 			forceTakeScreenshot()
 			return
+		case "-audio":
+			runAudioHelper()
+			return
 		}
 	}
 

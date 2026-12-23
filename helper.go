@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -192,7 +193,31 @@ func forceTakeScreenshot() {
 	_, _ = fmt.Fprintf(os.Stdout, "screenshot:%s\n", f.Name())
 }
 
+// startInUserSession launches commandLine in the console session. If job is
+// non-zero, the process joins the job before it resumes, so the job always
+// owns it.
+func startInUserSession(commandLine string, job windows.Handle) (windows.Handle, <-chan struct{}, error) {
+	handle, done, _, err := startInUserSessionPipe(commandLine, false, job)
+	return handle, done, err
+}
+
 func runInUserSession(commandLine string) (string, error) {
+	handle, done, output, err := startInUserSessionPipe(commandLine, true, 0)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = windows.CloseHandle(handle) }()
+	<-done
+	out := output()
+	slog.Info("command output", "output", out)
+	return out, nil
+}
+
+// startInUserSessionPipe launches commandLine in the console user session. The
+// caller owns the returned process handle and closes it after done closes.
+// Output is drained continuously so a long-running child cannot block on a
+// full pipe.
+func startInUserSessionPipe(commandLine string, keepOutput bool, job windows.Handle) (windows.Handle, <-chan struct{}, func() string, error) {
 	var (
 		sessionID uint32
 		userToken windows.Token
@@ -201,18 +226,18 @@ func runInUserSession(commandLine string) (string, error) {
 
 	sessionID = windows.WTSGetActiveConsoleSessionId()
 	if sessionID == 0xFFFFFFFF {
-		return "", fmt.Errorf("WTSGetActiveConsoleSessionId failed: no active session found")
+		return 0, nil, nil, fmt.Errorf("WTSGetActiveConsoleSessionId failed: no active session found")
 	}
 
 	if err := windows.WTSQueryUserToken(sessionID, &userToken); err != nil {
-		return "", fmt.Errorf("WTSQueryUserToken failed: %w", err)
+		return 0, nil, nil, fmt.Errorf("WTSQueryUserToken failed: %w", err)
 	}
 	defer func() { _ = userToken.Close() }()
 
 	var dupToken windows.Token
 	err = windows.DuplicateTokenEx(userToken, windows.MAXIMUM_ALLOWED, nil, windows.SecurityIdentification, windows.TokenPrimary, &dupToken)
 	if err != nil {
-		return "", fmt.Errorf("DuplicateTokenEx failed: %w", err)
+		return 0, nil, nil, fmt.Errorf("DuplicateTokenEx failed: %w", err)
 	}
 	defer func() { _ = dupToken.Close() }()
 
@@ -223,10 +248,8 @@ func runInUserSession(commandLine string) (string, error) {
 		SecurityDescriptor: nil,
 	}
 	if err = windows.CreatePipe(&readPipe, &writePipe, &sa, 0); err != nil {
-		return "", fmt.Errorf("CreatePipe failed: %w", err)
+		return 0, nil, nil, fmt.Errorf("CreatePipe failed: %w", err)
 	}
-	defer func() { _ = windows.CloseHandle(readPipe) }()
-	defer func() { _ = windows.CloseHandle(writePipe) }()
 
 	var startupInfo windows.StartupInfo
 	startupInfo.Cb = uint32(unsafe.Sizeof(startupInfo))
@@ -237,38 +260,89 @@ func runInUserSession(commandLine string) (string, error) {
 	startupInfo.StdInput = windows.InvalidHandle
 
 	creationFlags := windows.CREATE_UNICODE_ENVIRONMENT | windows.NORMAL_PRIORITY_CLASS | windows.CREATE_NO_WINDOW
+	if job != 0 {
+		creationFlags |= windows.CREATE_SUSPENDED
+	}
 
 	commandLinePtr, _ := syscall.UTF16PtrFromString(commandLine)
 
 	var procInfo windows.ProcessInformation
 	err = windows.CreateProcessAsUser(dupToken, nil, commandLinePtr, nil, nil, true, uint32(creationFlags), nil, nil, &startupInfo, &procInfo)
 	if err != nil {
-		return "", fmt.Errorf("CreateProcessAsUser failed: %w", err)
+		_ = windows.CloseHandle(readPipe)
+		_ = windows.CloseHandle(writePipe)
+		return 0, nil, nil, fmt.Errorf("CreateProcessAsUser failed: %w", err)
 	}
-	defer func() { _ = windows.CloseHandle(procInfo.Process) }()
-	defer func() { _ = windows.CloseHandle(procInfo.Thread) }()
+	if job != 0 {
+		if err := windows.AssignProcessToJobObject(job, procInfo.Process); err != nil {
+			_ = windows.TerminateProcess(procInfo.Process, 1)
+			_ = windows.CloseHandle(procInfo.Thread)
+			_ = windows.CloseHandle(procInfo.Process)
+			_ = windows.CloseHandle(readPipe)
+			_ = windows.CloseHandle(writePipe)
+			return 0, nil, nil, fmt.Errorf("AssignProcessToJobObject failed: %w", err)
+		}
+		if _, err := windows.ResumeThread(procInfo.Thread); err != nil {
+			_ = windows.TerminateProcess(procInfo.Process, 1)
+			_ = windows.CloseHandle(procInfo.Thread)
+			_ = windows.CloseHandle(procInfo.Process)
+			_ = windows.CloseHandle(readPipe)
+			_ = windows.CloseHandle(writePipe)
+			return 0, nil, nil, fmt.Errorf("ResumeThread failed: %w", err)
+		}
+	}
+	_ = windows.CloseHandle(procInfo.Thread)
 	_ = windows.CloseHandle(writePipe)
 
-	_, err = windows.WaitForSingleObject(procInfo.Process, windows.INFINITE)
-	if err != nil {
-		return "", fmt.Errorf("WaitForSingleObject failed: %w", err)
-	}
-
-	var buf [4096]byte
+	var mu sync.Mutex
 	var output bytes.Buffer
-	for {
-		var read uint32
-		err := windows.ReadFile(readPipe, buf[:], &read, nil)
-		if err != nil && err != windows.ERROR_BROKEN_PIPE {
-			break
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		defer func() { _ = windows.CloseHandle(readPipe) }()
+		var partial []byte
+		buf := make([]byte, 4096)
+		for {
+			var read uint32
+			err := windows.ReadFile(readPipe, buf, &read, nil)
+			if read > 0 {
+				if keepOutput {
+					mu.Lock()
+					output.Write(buf[:read])
+					mu.Unlock()
+				}
+				partial = append(partial, buf[:read]...)
+				for {
+					i := bytes.IndexByte(partial, '\n')
+					if i < 0 {
+						break
+					}
+					slog.Info("user session output", "output", string(partial[:i]))
+					partial = partial[i+1:]
+				}
+			}
+			if err == windows.ERROR_BROKEN_PIPE || (err == nil && read == 0) {
+				break
+			}
+			if err != nil {
+				break
+			}
 		}
-		if read == 0 {
-			break
+		if len(partial) > 0 {
+			slog.Info("user session output", "output", string(partial))
 		}
-		output.Write(buf[:read])
-	}
+	}()
 
-	slog.Info("command output", "output", output.String())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = windows.WaitForSingleObject(procInfo.Process, windows.INFINITE)
+		<-drained
+	}()
 
-	return output.String(), nil
+	return procInfo.Process, done, func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return output.String()
+	}, nil
 }

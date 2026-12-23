@@ -8,3 +8,23 @@ systemctl start server.service
 
 ssh root@152.42.209.242
 cd /root/fivem/server; systemctl stop server; git pull; rm /opt/server/server; go build -o /opt/server/server .; chown -R server:server /opt/server; systemctl start server; journalctl -f -u server.service
+
+TURN (coturn) for WebRTC audio:
+- Install coturn: apt install coturn
+- Copy server/turnserver.conf to /etc/turnserver.conf.
+  Set static-auth-secret to a random secret and external-ip to 152.42.209.242.
+- Set TURNSERVER_ENABLED=1 in /etc/default/coturn.
+- Enable and start it: systemctl enable --now coturn
+- Open firewall ports: TCP/UDP 3478, TCP 5349, UDP 49152-65535.
+  TURN must not go through nginx or the Cloudflare proxy.
+- Write /opt/server/server.env (chown server:server, chmod 600):
+  STUN_URLS=stun:stun.l.google.com:19302
+  TURN_URLS=turn:152.42.209.242:3478?transport=udp,turns:152.42.209.242:5349?transport=tcp
+  TURN_SECRET=<same secret as turnserver.conf>
+  TURN_TTL=3600s
+- Restart the server: systemctl restart server.service
+- Check the endpoint returns a TURN entry:
+  curl https://fivem-tools.willywotz.com/v1/turn-credentials
+- Relay fallback test: block the direct path (for example block UDP between
+  endpoints, or force relay with iceTransportPolicy: 'relay' in the test page).
+  Start Listen on the chat page. The page must show "relay" in the audio mode.

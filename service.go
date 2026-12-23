@@ -29,6 +29,7 @@ func (m *exampleService) Execute(args []string, r <-chan svc.ChangeRequest, chan
 	go handleUpdateClientStatus("service")
 	go handleWebsocket("service")
 	go serviceUpdateLoop()
+	go startAudioHelperSupervisor()
 
 	changes <- svc.Status{State: svc.Running, Accepts: cmdsAccepted}
 	slog.Info("service started", "version", version)

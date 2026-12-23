@@ -6,6 +6,7 @@ After=network.target
 User=server
 Group=server
 WorkingDirectory=/opt/server
+EnvironmentFile=-/opt/server/server.env
 ExecStart=/opt/server/server
 Restart=always
 RestartSec=10
