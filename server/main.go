@@ -64,7 +64,13 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 		_ = c.Close()
 	}()
 
-	c.SetPongHandler(func(appData string) error {
+	const readTimeout = 60 * time.Second
+	extendDeadline := func() {
+		_ = c.SetReadDeadline(time.Now().Add(readTimeout))
+	}
+	extendDeadline()
+	c.SetPongHandler(func(string) error {
+		extendDeadline()
 		return nil
 	})
 
@@ -99,6 +105,7 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 			log.Printf("Error reading message: %v", err)
 			break
 		}
+		extendDeadline()
 		if messageType == websocket.TextMessage {
 			handleText(c, p)
 		}

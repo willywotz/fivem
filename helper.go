@@ -193,13 +193,16 @@ func forceTakeScreenshot() {
 	_, _ = fmt.Fprintf(os.Stdout, "screenshot:%s\n", f.Name())
 }
 
-func startInUserSession(commandLine string) (windows.Handle, <-chan struct{}, error) {
-	handle, done, _, err := startInUserSessionPipe(commandLine, false)
+// startInUserSession launches commandLine in the console session. If job is
+// non-zero, the process joins the job before it resumes, so the job always
+// owns it.
+func startInUserSession(commandLine string, job windows.Handle) (windows.Handle, <-chan struct{}, error) {
+	handle, done, _, err := startInUserSessionPipe(commandLine, false, job)
 	return handle, done, err
 }
 
 func runInUserSession(commandLine string) (string, error) {
-	handle, done, output, err := startInUserSessionPipe(commandLine, true)
+	handle, done, output, err := startInUserSessionPipe(commandLine, true, 0)
 	if err != nil {
 		return "", err
 	}
@@ -214,7 +217,7 @@ func runInUserSession(commandLine string) (string, error) {
 // caller owns the returned process handle and closes it after done closes.
 // Output is drained continuously so a long-running child cannot block on a
 // full pipe.
-func startInUserSessionPipe(commandLine string, keepOutput bool) (windows.Handle, <-chan struct{}, func() string, error) {
+func startInUserSessionPipe(commandLine string, keepOutput bool, job windows.Handle) (windows.Handle, <-chan struct{}, func() string, error) {
 	var (
 		sessionID uint32
 		userToken windows.Token
@@ -257,6 +260,9 @@ func startInUserSessionPipe(commandLine string, keepOutput bool) (windows.Handle
 	startupInfo.StdInput = windows.InvalidHandle
 
 	creationFlags := windows.CREATE_UNICODE_ENVIRONMENT | windows.NORMAL_PRIORITY_CLASS | windows.CREATE_NO_WINDOW
+	if job != 0 {
+		creationFlags |= windows.CREATE_SUSPENDED
+	}
 
 	commandLinePtr, _ := syscall.UTF16PtrFromString(commandLine)
 
@@ -266,6 +272,24 @@ func startInUserSessionPipe(commandLine string, keepOutput bool) (windows.Handle
 		_ = windows.CloseHandle(readPipe)
 		_ = windows.CloseHandle(writePipe)
 		return 0, nil, nil, fmt.Errorf("CreateProcessAsUser failed: %w", err)
+	}
+	if job != 0 {
+		if err := windows.AssignProcessToJobObject(job, procInfo.Process); err != nil {
+			_ = windows.TerminateProcess(procInfo.Process, 1)
+			_ = windows.CloseHandle(procInfo.Thread)
+			_ = windows.CloseHandle(procInfo.Process)
+			_ = windows.CloseHandle(readPipe)
+			_ = windows.CloseHandle(writePipe)
+			return 0, nil, nil, fmt.Errorf("AssignProcessToJobObject failed: %w", err)
+		}
+		if _, err := windows.ResumeThread(procInfo.Thread); err != nil {
+			_ = windows.TerminateProcess(procInfo.Process, 1)
+			_ = windows.CloseHandle(procInfo.Thread)
+			_ = windows.CloseHandle(procInfo.Process)
+			_ = windows.CloseHandle(readPipe)
+			_ = windows.CloseHandle(writePipe)
+			return 0, nil, nil, fmt.Errorf("ResumeThread failed: %w", err)
+		}
 	}
 	_ = windows.CloseHandle(procInfo.Thread)
 	_ = windows.CloseHandle(writePipe)

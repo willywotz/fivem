@@ -102,8 +102,14 @@ func (h *audioHub) Handle(c *wsConn, s Signal) bool {
 			}
 			if old := h.helpers[s.MachineID]; old != nil && old != c {
 				delete(h.helperByConn, old)
+				stopped := make(map[*wsConn]bool)
 				for sid, ses := range h.sessions {
 					if ses.machineID == s.MachineID {
+						if ses.helper == old && !stopped[old] {
+							stop := Signal{Action: "audio_stop", SessionID: sid}
+							outs = append(outs, outgoing{old, stop})
+							stopped[old] = true
+						}
 						outs = append(outs, outgoing{ses.browser, Signal{Action: "audio_error", SessionID: sid, Message: "helper reconnected"}})
 						delete(h.sessions, sid)
 					}
@@ -131,8 +137,14 @@ func (h *audioHub) Handle(c *wsConn, s Signal) bool {
 			outs = append(outs, outgoing{c, Signal{Action: "audio_error", SessionID: s.SessionID, Message: "machine offline"}})
 			break
 		}
-		if old := h.sessions[s.SessionID]; old != nil && old.helper != helper {
-			outs = append(outs, outgoing{old.helper, Signal{Action: "audio_stop", SessionID: s.SessionID}})
+		if old := h.sessions[s.SessionID]; old != nil {
+			if old.browser != c {
+				outs = append(outs, outgoing{c, Signal{Action: "audio_error", SessionID: s.SessionID, Message: "session id in use"}})
+				break
+			}
+			if old.helper != helper {
+				outs = append(outs, outgoing{old.helper, Signal{Action: "audio_stop", SessionID: s.SessionID}})
+			}
 		}
 		h.sessions[s.SessionID] = &audioSession{browser: c, helper: helper, machineID: s.MachineID, sourceID: s.SourceID}
 		outs = append(outs, outgoing{helper, s})

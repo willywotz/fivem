@@ -96,3 +96,17 @@ func TestConverterClamps(t *testing.T) {
 		t.Fatalf("got %v, want clipped positive and negative", got)
 	}
 }
+
+func TestConverterUnsigned8BitPCM(t *testing.T) {
+	c := NewConverter(Format{SampleRate: 48000, Channels: 1, BytesPerSample: 1})
+	got := c.Write([]byte{128, 255, 0})
+	want := []int16{0, 32512, -32768}
+	if len(got) != len(want) {
+		t.Fatalf("len = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("sample %d = %d, want %d", i, got[i], want[i])
+		}
+	}
+}

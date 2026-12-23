@@ -108,7 +108,8 @@ func (c *Converter) sample(b []byte) float64 {
 	case c.f.Float && len(b) >= 4:
 		return float64(math.Float32frombits(binary.LittleEndian.Uint32(b)))
 	case c.f.BytesPerSample == 1:
-		return float64(int8(b[0])) / 128
+		// Windows 8-bit PCM is unsigned with 128 as zero.
+		return float64(int(b[0])-128) / 128
 	case c.f.BytesPerSample == 2:
 		return float64(int16(binary.LittleEndian.Uint16(b))) / 32768
 	case c.f.BytesPerSample == 3:

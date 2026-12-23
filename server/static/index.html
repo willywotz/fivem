@@ -377,7 +377,7 @@
                                 try { await pc.addIceCandidate(c); } catch (e) { console.error(e); }
                             }
                         })
-                        .catch(e => { console.error('setRemoteDescription failed', e); setAudioState('Error'); });
+                        .catch(e => { console.error('setRemoteDescription failed', e); stopAudio(true); setAudioState('Error'); });
                 }
                 break;
             case 'audio_ice':

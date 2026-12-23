@@ -339,3 +339,47 @@ func TestAudioConcurrentSessions(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestAudioOfferSessionIDOwnedByBrowser(t *testing.T) {
+	hub := newTestHub(t)
+	browserAC, browserAS := wsPair(t)
+	browserBC, browserBS := wsPair(t)
+	helperC, helperS := wsPair(t)
+	hub.addBrowser(browserAS)
+	hub.addBrowser(browserBS)
+	hub.Handle(helperS, Signal{Action: "audio_register", MachineID: "m1"})
+
+	hub.Handle(browserAS, Signal{Action: "audio_offer", MachineID: "m1", SourceID: "ep1", SessionID: "s1", SDP: "o1"})
+	_ = readSignal(t, helperC)
+	hub.Handle(browserBS, Signal{Action: "audio_offer", MachineID: "m1", SourceID: "ep1", SessionID: "s1", SDP: "o2"})
+	got := readSignal(t, browserBC)
+	if got.Action != "audio_error" || got.Message != "session id in use" {
+		t.Fatalf("got %+v", got)
+	}
+	hub.Handle(helperS, Signal{Action: "audio_answer", SessionID: "s1", SDP: "a1"})
+	ans := readSignal(t, browserAC)
+	if ans.Action != "audio_answer" || ans.SDP != "a1" {
+		t.Fatalf("answer = %+v", ans)
+	}
+}
+
+func TestAudioHelperReplaceStopsOldSessions(t *testing.T) {
+	hub := newTestHub(t)
+	browserC, browserS := wsPair(t)
+	helperAC, helperAS := wsPair(t)
+	_, helperBS := wsPair(t)
+	hub.addBrowser(browserS)
+	hub.Handle(helperAS, Signal{Action: "audio_register", MachineID: "m1"})
+	hub.Handle(browserS, Signal{Action: "audio_offer", MachineID: "m1", SourceID: "ep1", SessionID: "s1", SDP: "o1"})
+	_ = readSignal(t, helperAC)
+
+	hub.Handle(helperBS, Signal{Action: "audio_register", MachineID: "m1"})
+	stop := readSignal(t, helperAC)
+	if stop.Action != "audio_stop" || stop.SessionID != "s1" {
+		t.Fatalf("stop = %+v", stop)
+	}
+	errSig := readSignal(t, browserC)
+	if errSig.Action != "audio_error" || errSig.Message != "helper reconnected" {
+		t.Fatalf("err = %+v", errSig)
+	}
+}

@@ -86,7 +86,6 @@ func runAudioHelper() {
 type audioSession struct {
 	id, sourceID string
 	cancel       context.CancelFunc
-	stopOnce     sync.Once
 
 	mu      sync.Mutex
 	pc      *webrtc.PeerConnection
@@ -95,16 +94,18 @@ type audioSession struct {
 }
 
 func (s *audioSession) stop() {
-	s.stopOnce.Do(func() {
-		s.cancel()
-		s.mu.Lock()
-		s.stopped = true
-		pc := s.pc
+	s.mu.Lock()
+	if s.stopped {
 		s.mu.Unlock()
-		if pc != nil {
-			_ = pc.Close()
-		}
-	})
+		return
+	}
+	s.stopped = true
+	pc := s.pc
+	s.mu.Unlock()
+	s.cancel()
+	if pc != nil {
+		_ = pc.Close()
+	}
 }
 
 func (s *audioSession) setPC(pc *webrtc.PeerConnection) bool {
@@ -185,13 +186,29 @@ func (h *audioHelper) stopSession(id string) {
 	}
 }
 
-func (h *audioHelper) stopIf(ses *audioSession) {
+// stopIf stops ses only if it is still the registered session for its ID,
+// and reports whether this call removed it.
+func (h *audioHelper) stopIf(ses *audioSession) bool {
 	h.mu.Lock()
-	if h.sessions[ses.id] == ses {
+	removed := h.sessions[ses.id] == ses
+	if removed {
 		delete(h.sessions, ses.id)
 	}
 	h.mu.Unlock()
 	ses.stop()
+	return removed
+}
+
+// sendSession sends a signal only while ses is still the live session with its
+// ID, so a superseded setup cannot answer under a reused ID.
+func (h *audioHelper) sendSession(ses *audioSession, sig audiosignal.Signal) error {
+	h.mu.Lock()
+	live := h.sessions[ses.id] == ses
+	h.mu.Unlock()
+	if !live {
+		return nil
+	}
+	return h.send(sig)
 }
 
 func (h *audioHelper) stopAll() {
@@ -255,17 +272,20 @@ func (h *audioHelper) startOffer(sig audiosignal.Signal) {
 			break
 		}
 	}
-	if !found {
-		h.mu.Unlock()
-		cancel()
-		h.sendError(sig.SessionID, "source not found")
-		return
-	}
 	old := h.sessions[sig.SessionID]
-	h.sessions[sig.SessionID] = ses
+	if found {
+		h.sessions[sig.SessionID] = ses
+	} else {
+		delete(h.sessions, sig.SessionID)
+	}
 	h.mu.Unlock()
 	if old != nil {
 		old.stop()
+	}
+	if !found {
+		cancel()
+		h.sendError(sig.SessionID, "source not found")
+		return
 	}
 	go h.runOffer(ctx, ses, source, sig)
 }
@@ -344,7 +364,7 @@ func (h *audioHelper) runOffer(ctx context.Context, ses *audioSession, source au
 		}
 		candMu.Unlock()
 		raw, _ := json.Marshal(init)
-		if err := h.send(audiosignal.Signal{Action: "audio_ice", SessionID: sig.SessionID, Candidate: raw}); err != nil {
+		if err := h.sendSession(ses, audiosignal.Signal{Action: "audio_ice", SessionID: sig.SessionID, Candidate: raw}); err != nil {
 			slog.Error("failed to send ICE candidate", "err", err)
 		}
 	}
@@ -367,11 +387,13 @@ func (h *audioHelper) runOffer(ctx context.Context, ses *audioSession, source au
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed || state == webrtc.PeerConnectionStateDisconnected {
-			h.stopIf(ses)
+			if h.stopIf(ses) {
+				h.sendError(sig.SessionID, "connection closed")
+			}
 		}
 	})
 
-	if err := h.send(audiosignal.Signal{Action: "audio_answer", SessionID: sig.SessionID, SDP: answer.SDP}); err != nil {
+	if err := h.sendSession(ses, audiosignal.Signal{Action: "audio_answer", SessionID: sig.SessionID, SDP: answer.SDP}); err != nil {
 		_ = capture.Close()
 		h.stopIf(ses)
 		return
@@ -384,7 +406,7 @@ func (h *audioHelper) runOffer(ctx context.Context, ses *audioSession, source au
 	candMu.Unlock()
 	for _, init := range toSend {
 		raw, _ := json.Marshal(init)
-		if err := h.send(audiosignal.Signal{Action: "audio_ice", SessionID: sig.SessionID, Candidate: raw}); err != nil {
+		if err := h.sendSession(ses, audiosignal.Signal{Action: "audio_ice", SessionID: sig.SessionID, Candidate: raw}); err != nil {
 			slog.Error("failed to send ICE candidate", "err", err)
 		}
 	}
@@ -403,7 +425,11 @@ func (h *audioHelper) runOffer(ctx context.Context, ses *audioSession, source au
 
 	if err := sender.Run(ctx); err != nil && ctx.Err() == nil {
 		slog.Error("audio sender stopped", "err", err)
-		h.sendError(sig.SessionID, err.Error())
+		if h.stopIf(ses) {
+			h.sendError(sig.SessionID, err.Error())
+		}
+		_ = capture.Close()
+		return
 	}
 	_ = capture.Close()
 	h.stopIf(ses)
@@ -495,13 +521,14 @@ func runAudioHelperSession() {
 	poll := time.NewTicker(5 * time.Second)
 	defer poll.Stop()
 	var last []audiosignal.Source
+	firstPoll := true
 	pollSources := func() {
 		next, err := listAudioEndpoints()
 		if err != nil {
 			slog.Error("failed to list audio endpoints", "err", err)
 			return
 		}
-		if !audiosignal.SourcesChanged(last, next) {
+		if !firstPoll && !audiosignal.SourcesChanged(last, next) {
 			return
 		}
 		if err := h.updateSources(next); err != nil {
@@ -509,6 +536,7 @@ func runAudioHelperSession() {
 			return
 		}
 		last = next
+		firstPoll = false
 	}
 	pollSources()
 

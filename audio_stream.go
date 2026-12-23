@@ -88,6 +88,7 @@ func (s *audioSender) Run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
+			produced := false
 			for {
 				pcm, ok, err := s.src.Read()
 				if err != nil {
@@ -96,11 +97,12 @@ func (s *audioSender) Run(ctx context.Context) error {
 				if !ok {
 					break
 				}
+				produced = true
 				if err := push(s.conv.Write(pcm)); err != nil {
 					return err
 				}
 			}
-			if s.lastFrame.IsZero() || time.Since(s.lastFrame) >= 20*time.Millisecond {
+			if !produced && (s.lastFrame.IsZero() || time.Since(s.lastFrame) >= 20*time.Millisecond) {
 				if err := push(audioformat.SilentFrame(s.outCh)); err != nil {
 					return err
 				}

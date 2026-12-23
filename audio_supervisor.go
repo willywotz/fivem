@@ -42,15 +42,11 @@ func startAudioHelperSupervisor() {
 			time.Sleep(5 * time.Second)
 			continue
 		}
-		handle, done, err := startInUserSession(`"` + exe + `" -audio`)
+		handle, done, err := startInUserSession(`"`+exe+`" -audio`, job)
 		if err != nil {
 			slog.Error("failed to start audio helper", "err", err)
 			time.Sleep(5 * time.Second)
 			continue
-		}
-		if err := windows.AssignProcessToJobObject(job, handle); err != nil {
-			slog.Error("failed to assign audio helper to job", "err", err)
-			_ = windows.TerminateProcess(handle, 1)
 		}
 		waitExited(handle, done, sessionID)
 		_ = windows.CloseHandle(handle)
