@@ -188,6 +188,22 @@ the session. Only the selected source is captured.
 
 ## ICE and TURN
 
+There are two transport modes. ICE selects them, without a manual switch:
+
+1. **P2P direct.** Host candidates and server-reflexive (srflx) candidates from
+   STUN. This is the preferred mode. Media goes directly between the agent and
+   the browser.
+2. **TURN relay.** Relay candidates from coturn. ICE uses this mode as the
+   fallback when no direct path works.
+
+Both sides get the same ICE server list: STUN and TURN. Because both sides
+gather host, srflx, and relay candidates, ICE checks direct pairs first and
+moves to relay pairs when direct checks fail. With no TURN configuration, the
+client still works in direct mode only. The chat page shows the current mode
+("direct" or "relay") from `RTCPeerConnection.getStats()`: a relay candidate
+type on the selected candidate pair means relay, else direct. Use the default
+ICE transport policy.
+
 Add `GET /v1/turn-credentials`. It returns
 `{"ice_servers":[...]}` with STUN and TURN entries. `STUN_URLS` (comma-separated,
 default `stun:stun.l.google.com:19302`) always goes into `ice_servers`. If
@@ -231,7 +247,8 @@ unload or WS close stops the session and closes the PeerConnection.
   to helpers for that browser's sessions.
 - Selected device removed: helper sends `audio_error`, closes the session.
 - A repeated or unknown `session_id` is ignored or replaced; no panic.
-- TURN unreachable: ICE falls back to a direct path if it exists.
+- TURN unreachable: ICE falls back to a direct path if it exists. Direct path
+  blocked: ICE falls back to the TURN relay.
 
 ## Tests
 
@@ -247,8 +264,10 @@ unload or WS close stops the session and closes the PeerConnection.
 - Failure: helper disconnect, browser disconnect, invalid source, duplicate
   session id, missing TURN env, no active console session.
 - Automation/end-to-end: pion loopback test in Go with synthetic Opus source for
-  the browser side; manual smoke on Windows: select mic and speaker loopback,
-  play a sound, hear it in `/chat`.
+  the browser side; test both ICE modes: direct path (no TURN or local STUN) and
+  forced relay (`SetICETransportPolicy(ICETransportPolicyRelay)` with coturn);
+  manual smoke on Windows: select mic and speaker loopback, play a sound, hear
+  it in `/chat`.
 - Review the diff with `codex --dangerously-bypass-approvals-and-sandbox` or
   `agy --dangerously-skip-permissions`.
 
