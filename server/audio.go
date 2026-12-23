@@ -36,6 +36,7 @@ type Signal struct {
 
 type audioSession struct {
 	browser   *wsConn
+	helper    *wsConn
 	machineID string
 	sourceID  string
 }
@@ -120,24 +121,7 @@ func (h *audioHub) Handle(c *wsConn, s Signal) bool {
 			}
 		}
 	case "audio_list":
-		ids := make(map[string]bool)
-		for id := range h.sources {
-			ids[id] = true
-		}
-		for id := range h.helpers {
-			ids[id] = true
-		}
-		order := make([]string, 0, len(ids))
-		for id := range ids {
-			order = append(order, id)
-		}
-		sort.Strings(order)
-		list := make([]MachineAudio, 0, len(order))
-		for _, id := range order {
-			srcs := append([]Source{}, h.sources[id]...)
-			list = append(list, MachineAudio{MachineID: id, Online: h.helpers[id] != nil, Sources: srcs})
-		}
-		outs = append(outs, outgoing{c, Signal{Action: "audio_machines", Machines: list}})
+		outs = append(outs, outgoing{c, Signal{Action: "audio_machines", Machines: h.machinesLocked()}})
 	case "audio_offer":
 		if s.SessionID == "" || s.MachineID == "" {
 			break
@@ -147,7 +131,10 @@ func (h *audioHub) Handle(c *wsConn, s Signal) bool {
 			outs = append(outs, outgoing{c, Signal{Action: "audio_error", SessionID: s.SessionID, Message: "machine offline"}})
 			break
 		}
-		h.sessions[s.SessionID] = &audioSession{browser: c, machineID: s.MachineID, sourceID: s.SourceID}
+		if old := h.sessions[s.SessionID]; old != nil && old.helper != helper {
+			outs = append(outs, outgoing{old.helper, Signal{Action: "audio_stop", SessionID: s.SessionID}})
+		}
+		h.sessions[s.SessionID] = &audioSession{browser: c, helper: helper, machineID: s.MachineID, sourceID: s.SourceID}
 		outs = append(outs, outgoing{helper, s})
 	case "audio_ice":
 		ses := h.sessions[s.SessionID]
@@ -155,10 +142,10 @@ func (h *audioHub) Handle(c *wsConn, s Signal) bool {
 			break
 		}
 		var target *wsConn
-		if _, isHelper := h.helperByConn[c]; isHelper {
+		if c == ses.helper {
 			target = ses.browser
 		} else if ses.browser == c {
-			target = h.helpers[ses.machineID]
+			target = ses.helper
 		}
 		if target != nil {
 			outs = append(outs, outgoing{target, s})
@@ -169,18 +156,18 @@ func (h *audioHub) Handle(c *wsConn, s Signal) bool {
 			break
 		}
 		delete(h.sessions, s.SessionID)
-		if helper := h.helpers[ses.machineID]; helper != nil {
-			outs = append(outs, outgoing{helper, Signal{Action: "audio_stop", SessionID: s.SessionID}})
+		if ses.helper != nil {
+			outs = append(outs, outgoing{ses.helper, Signal{Action: "audio_stop", SessionID: s.SessionID}})
 		}
 	case "audio_answer":
 		ses := h.sessions[s.SessionID]
-		if ses == nil {
+		if ses == nil || ses.helper != c {
 			break
 		}
 		outs = append(outs, outgoing{ses.browser, Signal{Action: "audio_answer", SessionID: s.SessionID, SDP: s.SDP}})
 	case "audio_error":
 		ses := h.sessions[s.SessionID]
-		if ses == nil {
+		if ses == nil || ses.helper != c {
 			break
 		}
 		delete(h.sessions, s.SessionID)
@@ -189,6 +176,27 @@ func (h *audioHub) Handle(c *wsConn, s Signal) bool {
 	h.mu.Unlock()
 	sendSignal(outs)
 	return true
+}
+
+func (h *audioHub) machinesLocked() []MachineAudio {
+	ids := make(map[string]bool)
+	for id := range h.sources {
+		ids[id] = true
+	}
+	for id := range h.helpers {
+		ids[id] = true
+	}
+	order := make([]string, 0, len(ids))
+	for id := range ids {
+		order = append(order, id)
+	}
+	sort.Strings(order)
+	list := make([]MachineAudio, 0, len(order))
+	for _, id := range order {
+		srcs := append([]Source{}, h.sources[id]...)
+		list = append(list, MachineAudio{MachineID: id, Online: h.helpers[id] != nil, Sources: srcs})
+	}
+	return list
 }
 
 func (h *audioHub) Disconnect(c *wsConn) {
@@ -200,10 +208,14 @@ func (h *audioHub) Disconnect(c *wsConn) {
 			delete(h.helpers, machineID)
 		}
 		for sid, ses := range h.sessions {
-			if ses.machineID == machineID {
+			if ses.helper == c || ses.machineID == machineID {
 				outs = append(outs, outgoing{ses.browser, Signal{Action: "audio_error", SessionID: sid, Message: "helper disconnected"}})
 				delete(h.sessions, sid)
 			}
+		}
+		list := h.machinesLocked()
+		for b := range h.browsers {
+			outs = append(outs, outgoing{b, Signal{Action: "audio_machines", Machines: list}})
 		}
 	}
 	if h.browsers[c] {
@@ -211,8 +223,8 @@ func (h *audioHub) Disconnect(c *wsConn) {
 	}
 	for sid, ses := range h.sessions {
 		if ses.browser == c {
-			if helper := h.helpers[ses.machineID]; helper != nil {
-				outs = append(outs, outgoing{helper, Signal{Action: "audio_stop", SessionID: sid}})
+			if ses.helper != nil {
+				outs = append(outs, outgoing{ses.helper, Signal{Action: "audio_stop", SessionID: sid}})
 			}
 			delete(h.sessions, sid)
 		}

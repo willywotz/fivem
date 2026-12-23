@@ -68,9 +68,20 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
-		for range time.Tick(5 * time.Second) {
-			_ = c.WriteMessage(websocket.PingMessage, []byte("ping"))
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				if err := c.WriteMessage(websocket.PingMessage, []byte("ping")); err != nil {
+					return
+				}
+			}
 		}
 	}()
 

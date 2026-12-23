@@ -15,7 +15,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
-	"github.com/willywotz/fivem/internal/audioformat"
 	"github.com/willywotz/fivem/internal/audiosignal"
 	"github.com/willywotz/fivem/internal/audiotransport"
 	"golang.org/x/sys/windows"
@@ -39,29 +38,37 @@ func acquireAudioInstanceMutex() (windows.Handle, bool) {
 }
 
 // initAudioCOM tolerates S_FALSE (already initialized) and RPC_E_CHANGED_MODE.
-func initAudioCOM() error {
+// The returned cleanup calls CoUninitialize only when COM init counted us.
+func initAudioCOM() (func(), error) {
 	const sFalse, rpcChangedMode = uintptr(0x00000001), uintptr(0x80010106)
-	if err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED); err != nil {
-		code := uintptr(0)
-		if oleErr, ok := err.(*ole.OleError); ok {
-			code = oleErr.Code()
-		}
-		if code != sFalse && code != rpcChangedMode {
-			return fmt.Errorf("failed to initialize COM: %w", err)
-		}
+	err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
+	if err == nil {
+		return ole.CoUninitialize, nil
 	}
-	return nil
+	code := uintptr(0)
+	if oleErr, ok := err.(*ole.OleError); ok {
+		code = oleErr.Code()
+	}
+	switch code {
+	case sFalse:
+		return ole.CoUninitialize, nil
+	case rpcChangedMode:
+		return func() {}, nil
+	default:
+		return nil, fmt.Errorf("failed to initialize COM: %w", err)
+	}
 }
 
 func runAudioHelper() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	if err := initAudioCOM(); err != nil {
+	cleanupCOM, err := initAudioCOM()
+	if err != nil {
 		slog.Error("audio helper COM init failed", "err", err)
 		os.Exit(1)
 	}
-	defer ole.CoUninitialize()
+	defer cleanupCOM()
 
 	if h, ok := acquireAudioInstanceMutex(); !ok {
 		slog.Error("audio helper already running")
@@ -78,19 +85,62 @@ func runAudioHelper() {
 
 type audioSession struct {
 	id, sourceID string
-	pc           *webrtc.PeerConnection
-	capture      *audioCapture
 	cancel       context.CancelFunc
 	stopOnce     sync.Once
+
+	mu      sync.Mutex
+	pc      *webrtc.PeerConnection
+	pending []webrtc.ICECandidateInit
+	stopped bool
 }
 
 func (s *audioSession) stop() {
 	s.stopOnce.Do(func() {
 		s.cancel()
-		if s.pc != nil {
-			_ = s.pc.Close()
+		s.mu.Lock()
+		s.stopped = true
+		pc := s.pc
+		s.mu.Unlock()
+		if pc != nil {
+			_ = pc.Close()
 		}
 	})
+}
+
+func (s *audioSession) setPC(pc *webrtc.PeerConnection) bool {
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return false
+	}
+	s.pc = pc
+	pending := s.pending
+	s.pending = nil
+	s.mu.Unlock()
+	for _, init := range pending {
+		if err := pc.AddICECandidate(init); err != nil {
+			slog.Error("add queued ICE candidate failed", "err", err)
+		}
+	}
+	return true
+}
+
+func (s *audioSession) addICE(init webrtc.ICECandidateInit) {
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return
+	}
+	if s.pc == nil {
+		s.pending = append(s.pending, init)
+		s.mu.Unlock()
+		return
+	}
+	pc := s.pc
+	s.mu.Unlock()
+	if err := pc.AddICECandidate(init); err != nil && !errors.Is(err, webrtc.ErrConnectionClosed) {
+		slog.Error("add ICE candidate failed", "err", err)
+	}
 }
 
 type audioHelper struct {
@@ -175,53 +225,78 @@ func (h *audioHelper) updateSources(next []audiosignal.Source) error {
 	}
 	h.mu.Unlock()
 
-	if err := h.send(audiosignal.Signal{Action: "audio_sources", MachineID: h.machine, Sources: next}); err != nil {
-		return err
-	}
+	err := h.send(audiosignal.Signal{Action: "audio_sources", MachineID: h.machine, Sources: next})
 	for _, ses := range removed {
-		h.sendError(ses.id, "source removed")
+		if err == nil {
+			h.sendError(ses.id, "source removed")
+		}
 		ses.stop()
 	}
-	return nil
+	return err
 }
 
-func (h *audioHelper) handleOffer(sig audiosignal.Signal) {
+// startOffer registers the session synchronously so ICE and stop messages that
+// arrive during setup find it. Setup itself runs in runOffer.
+func (h *audioHelper) startOffer(sig audiosignal.Signal) {
 	if sig.SessionID == "" || sig.SourceID == "" {
 		h.sendError(sig.SessionID, "invalid offer")
 		return
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ses := &audioSession{id: sig.SessionID, sourceID: sig.SourceID, cancel: cancel}
+
 	h.mu.Lock()
-	var source *audiosignal.Source
-	for i := range h.sources {
-		if h.sources[i].ID == sig.SourceID {
-			s := h.sources[i]
-			source = &s
+	var source audiosignal.Source
+	found := false
+	for _, s := range h.sources {
+		if s.ID == sig.SourceID {
+			source = s
+			found = true
 			break
 		}
 	}
-	h.mu.Unlock()
-	if source == nil {
+	if !found {
+		h.mu.Unlock()
+		cancel()
 		h.sendError(sig.SessionID, "source not found")
 		return
 	}
-	h.stopSession(sig.SessionID)
+	old := h.sessions[sig.SessionID]
+	h.sessions[sig.SessionID] = ses
+	h.mu.Unlock()
+	if old != nil {
+		old.stop()
+	}
+	go h.runOffer(ctx, ses, source, sig)
+}
 
+func (h *audioHelper) runOffer(ctx context.Context, ses *audioSession, source audiosignal.Source, sig audiosignal.Signal) {
 	// Each session owns a locked COM thread for its capture client.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if err := initAudioCOM(); err != nil {
-		h.sendError(sig.SessionID, err.Error())
+	cleanupCOM, err := initAudioCOM()
+	if err != nil {
+		if ctx.Err() == nil {
+			h.sendError(sig.SessionID, err.Error())
+		}
+		h.stopIf(ses)
 		return
 	}
-	defer ole.CoUninitialize()
+	defer cleanupCOM()
 
 	loopback := source.Kind == "output"
 	capture, err := openAudioCapture(source.ID, loopback)
 	if err != nil {
-		h.sendError(sig.SessionID, err.Error())
+		if ctx.Err() == nil {
+			h.sendError(sig.SessionID, err.Error())
+		}
+		h.stopIf(ses)
 		return
 	}
-	outCh := audioformat.OutputChannels(capture.Format().Channels)
+	if ctx.Err() != nil {
+		_ = capture.Close()
+		return
+	}
 
 	var ice []webrtc.ICEServer
 	if iceURL, err := audiosignal.CredentialsURL(h.baseURL); err == nil {
@@ -233,15 +308,24 @@ func (h *audioHelper) handleOffer(sig audiosignal.Signal) {
 	} else {
 		slog.Warn("invalid credentials URL", "err", err)
 	}
+	if ctx.Err() != nil {
+		_ = capture.Close()
+		return
+	}
 
+	// Browsers offer opus/48000/2. A mono encoder still sends valid mono Opus
+	// packets, so the track capability stays stereo to match the browser SDP.
 	track, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{
 		MimeType:  webrtc.MimeTypeOpus,
 		ClockRate: 48000,
-		Channels:  uint16(outCh),
+		Channels:  2,
 	}, "audio", sig.SessionID)
 	if err != nil {
 		_ = capture.Close()
-		h.sendError(sig.SessionID, err.Error())
+		if ctx.Err() == nil {
+			h.sendError(sig.SessionID, err.Error())
+		}
+		h.stopIf(ses)
 		return
 	}
 
@@ -269,21 +353,17 @@ func (h *audioHelper) handleOffer(sig audiosignal.Signal) {
 	pc, answer, err := audiotransport.Answer(offer, ice, track, onCandidate)
 	if err != nil {
 		_ = capture.Close()
-		h.sendError(sig.SessionID, err.Error())
+		if ctx.Err() == nil {
+			h.sendError(sig.SessionID, err.Error())
+		}
+		h.stopIf(ses)
 		return
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	ses := &audioSession{
-		id:       sig.SessionID,
-		sourceID: sig.SourceID,
-		pc:       pc,
-		capture:  capture,
-		cancel:   cancel,
+	if !ses.setPC(pc) {
+		_ = pc.Close()
+		_ = capture.Close()
+		return
 	}
-	h.mu.Lock()
-	h.sessions[sig.SessionID] = ses
-	h.mu.Unlock()
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed || state == webrtc.PeerConnectionStateDisconnected {
@@ -314,7 +394,9 @@ func (h *audioHelper) handleOffer(sig audiosignal.Signal) {
 	})
 	if err != nil {
 		_ = capture.Close()
-		h.sendError(sig.SessionID, err.Error())
+		if ctx.Err() == nil {
+			h.sendError(sig.SessionID, err.Error())
+		}
 		h.stopIf(ses)
 		return
 	}
@@ -342,9 +424,7 @@ func (h *audioHelper) handleICE(sig audiosignal.Signal) {
 	if ses == nil {
 		return
 	}
-	if err := ses.pc.AddICECandidate(init); err != nil && !errors.Is(err, webrtc.ErrConnectionClosed) {
-		slog.Error("add ICE candidate failed", "err", err)
-	}
+	ses.addICE(init)
 }
 
 func (h *audioHelper) dispatch(p []byte) {
@@ -354,7 +434,7 @@ func (h *audioHelper) dispatch(p []byte) {
 	}
 	switch sig.Action {
 	case "audio_offer":
-		go h.handleOffer(sig)
+		h.startOffer(sig)
 	case "audio_ice":
 		h.handleICE(sig)
 	case "audio_stop":

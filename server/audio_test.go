@@ -182,6 +182,62 @@ func TestAudioOfferOfflineMachine(t *testing.T) {
 	}
 }
 
+func TestAudioHelperDisconnectBroadcastsOffline(t *testing.T) {
+	hub := newTestHub(t)
+	browserC, browserS := wsPair(t)
+	_, helperS := wsPair(t)
+	hub.addBrowser(browserS)
+	hub.Handle(helperS, Signal{Action: "audio_register", MachineID: "m1"})
+	hub.Handle(helperS, Signal{Action: "audio_sources", MachineID: "m1", Sources: sourcesA()})
+	_ = readSignal(t, browserC)
+
+	hub.Disconnect(helperS)
+	got := readSignal(t, browserC)
+	if got.Action != "audio_machines" || len(got.Machines) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	if got.Machines[0].Online || len(got.Machines[0].Sources) != 1 {
+		t.Fatalf("machine = %+v", got.Machines[0])
+	}
+}
+
+func TestAudioSessionOwnership(t *testing.T) {
+	hub := newTestHub(t)
+	browserC, browserS := wsPair(t)
+	helperAC, helperAS := wsPair(t)
+	_, helperBS := wsPair(t)
+	hub.addBrowser(browserS)
+	hub.Handle(helperAS, Signal{Action: "audio_register", MachineID: "m1"})
+	hub.Handle(helperBS, Signal{Action: "audio_register", MachineID: "m2"})
+	hub.Handle(browserS, Signal{Action: "audio_offer", MachineID: "m1", SourceID: "ep1", SessionID: "s1", SDP: "offer"})
+	_ = readSignal(t, helperAC)
+
+	hub.Handle(helperBS, Signal{Action: "audio_answer", SessionID: "s1", SDP: "wrong-answer"})
+	hub.Handle(helperAS, Signal{Action: "audio_answer", SessionID: "s1", SDP: "right-answer"})
+	got := readSignal(t, browserC)
+	if got.Action != "audio_answer" || got.SDP != "right-answer" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestAudioOfferSameSessionStopsOldHelper(t *testing.T) {
+	hub := newTestHub(t)
+	_, browserS := wsPair(t)
+	helperAC, helperAS := wsPair(t)
+	_, helperBS := wsPair(t)
+	hub.addBrowser(browserS)
+	hub.Handle(helperAS, Signal{Action: "audio_register", MachineID: "m1"})
+	hub.Handle(helperBS, Signal{Action: "audio_register", MachineID: "m2"})
+	hub.Handle(browserS, Signal{Action: "audio_offer", MachineID: "m1", SourceID: "ep1", SessionID: "s1", SDP: "offer1"})
+	_ = readSignal(t, helperAC)
+
+	hub.Handle(browserS, Signal{Action: "audio_offer", MachineID: "m2", SourceID: "ep1", SessionID: "s1", SDP: "offer2"})
+	stop := readSignal(t, helperAC)
+	if stop.Action != "audio_stop" || stop.SessionID != "s1" {
+		t.Fatalf("stop = %+v", stop)
+	}
+}
+
 func TestAudioBrowserDisconnectSendsStop(t *testing.T) {
 	hub := newTestHub(t)
 	_, browserS := wsPair(t)

@@ -30,6 +30,12 @@ func startAudioHelperSupervisor() {
 	}
 
 	for {
+		sessionID := windows.WTSGetActiveConsoleSessionId()
+		if sessionID == 0xFFFFFFFF {
+			slog.Info("no active console session for audio helper")
+			time.Sleep(5 * time.Second)
+			continue
+		}
 		exe, err := os.Executable()
 		if err != nil {
 			slog.Error("failed to get executable path", "err", err)
@@ -44,10 +50,27 @@ func startAudioHelperSupervisor() {
 		}
 		if err := windows.AssignProcessToJobObject(job, handle); err != nil {
 			slog.Error("failed to assign audio helper to job", "err", err)
+			_ = windows.TerminateProcess(handle, 1)
 		}
+		waitExited(handle, done, sessionID)
 		_ = windows.CloseHandle(handle)
-		<-done
 		slog.Info("audio helper exited")
 		time.Sleep(5 * time.Second)
+	}
+}
+
+// waitExited waits for the helper, and kills it if the console user changes.
+func waitExited(handle windows.Handle, done <-chan struct{}, sessionID uint32) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+			if windows.WTSGetActiveConsoleSessionId() != sessionID {
+				_ = windows.TerminateProcess(handle, 1)
+			}
+		}
 	}
 }

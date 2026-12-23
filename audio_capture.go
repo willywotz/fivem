@@ -1,8 +1,9 @@
 package main
 
 import (
-	"encoding/binary"
+	"bytes"
 	"fmt"
+	"syscall"
 	"unsafe"
 
 	ole "github.com/go-ole/go-ole"
@@ -10,6 +11,34 @@ import (
 	"github.com/willywotz/fivem/internal/audioformat"
 	"github.com/willywotz/fivem/internal/audiosignal"
 )
+
+// deviceID calls IMMDevice::GetId and checks the HRESULT before reading the
+// returned string; go-wca's wrapper dereferences NULL on error.
+func deviceID(mmd *wca.IMMDevice) (string, error) {
+	var ptr uintptr
+	hr, _, _ := syscall.Syscall(
+		mmd.VTable().GetId,
+		2,
+		uintptr(unsafe.Pointer(mmd)),
+		uintptr(unsafe.Pointer(&ptr)),
+		0)
+	if hr != 0 {
+		return "", ole.NewError(hr)
+	}
+	if ptr == 0 {
+		return "", fmt.Errorf("get device id: nil string")
+	}
+	defer ole.CoTaskMemFree(ptr)
+	var us []uint16
+	for i := uintptr(0); ; i++ {
+		u := *(*uint16)(unsafe.Pointer(ptr + 2*i))
+		if u == 0 {
+			break
+		}
+		us = append(us, u)
+	}
+	return syscall.UTF16ToString(us), nil
+}
 
 // listAudioEndpoints lists active capture and render endpoints. The caller owns
 // the COM apartment on this thread.
@@ -46,14 +75,14 @@ func listAudioEndpoints() ([]audiosignal.Source, error) {
 			if err := mdc.Item(i, &mmd); err != nil {
 				continue
 			}
-			var id string
-			errID := mmd.GetId(&id)
+			id, errID := deviceID(mmd)
 
 			var name string
 			var ps *wca.IPropertyStore
 			if err := mmd.OpenPropertyStore(wca.STGM_READ, &ps); err == nil {
 				var pv wca.PROPVARIANT
-				if err := ps.GetValue(&wca.PKEY_Device_FriendlyName, &pv); err == nil {
+				if err := ps.GetValue(&wca.PKEY_Device_FriendlyName, &pv); err == nil &&
+					pv.VT == ole.VT_LPWSTR && pv.Val != 0 {
 					name = pv.String()
 				}
 				ps.Release()
@@ -62,6 +91,9 @@ func listAudioEndpoints() ([]audiosignal.Source, error) {
 
 			if errID != nil {
 				continue
+			}
+			if name == "" {
+				name = "Unknown audio device"
 			}
 			sources = append(sources, audiosignal.Source{
 				ID:        id,
@@ -81,8 +113,8 @@ func defaultEndpointID(mmde *wca.IMMDeviceEnumerator, flow uint32) string {
 		return ""
 	}
 	defer mmd.Release()
-	var id string
-	if err := mmd.GetId(&id); err != nil {
+	id, err := deviceID(mmd)
+	if err != nil {
 		return ""
 	}
 	return id
@@ -106,8 +138,8 @@ func findAudioDevice(mmde *wca.IMMDeviceEnumerator, endpointID string) (*wca.IMM
 		if err := mdc.Item(i, &mmd); err != nil {
 			continue
 		}
-		var id string
-		if err := mmd.GetId(&id); err == nil && id == endpointID {
+		id, err := deviceID(mmd)
+		if err == nil && id == endpointID {
 			return mmd, nil
 		}
 		mmd.Release()
@@ -115,27 +147,44 @@ func findAudioDevice(mmde *wca.IMMDeviceEnumerator, endpointID string) (*wca.IMM
 	return nil, fmt.Errorf("audio endpoint %q not found", endpointID)
 }
 
+var (
+	ksPCM   = []byte{0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
+	ksFloat = []byte{0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
+)
+
 func captureFormat(wfx *wca.WAVEFORMATEX, raw []byte) (audioformat.Format, error) {
 	if wfx == nil {
 		return audioformat.Format{}, fmt.Errorf("nil mix format")
 	}
 	tag := uint32(wfx.WFormatTag)
 	if tag == 0xFFFE {
-		if len(raw) < 26 {
+		if len(raw) < 40 {
 			return audioformat.Format{}, fmt.Errorf("WAVEFORMATEXTENSIBLE too short: %d bytes", len(raw))
 		}
-		tag = uint32(binary.LittleEndian.Uint16(raw[24:26]))
+		guid := raw[24:40]
+		switch {
+		case bytes.Equal(guid, ksPCM):
+			tag = 1
+		case bytes.Equal(guid, ksFloat):
+			tag = 3
+		default:
+			return audioformat.Format{}, fmt.Errorf("unsupported audio subformat %x", guid)
+		}
 	}
 	if tag != 1 && tag != 3 {
 		return audioformat.Format{}, fmt.Errorf("unsupported audio format tag %#x", tag)
 	}
-	if wfx.NChannels == 0 || wfx.NSamplesPerSec == 0 || wfx.WBitsPerSample == 0 || wfx.WBitsPerSample%8 != 0 {
+	bps := int(wfx.WBitsPerSample / 8)
+	if wfx.NChannels == 0 || wfx.NSamplesPerSec == 0 || wfx.WBitsPerSample == 0 || wfx.WBitsPerSample%8 != 0 || bps < 1 || bps > 4 {
 		return audioformat.Format{}, fmt.Errorf("unsupported audio format: channels=%d rate=%d bits=%d", wfx.NChannels, wfx.NSamplesPerSec, wfx.WBitsPerSample)
+	}
+	if tag == 3 && bps != 4 {
+		return audioformat.Format{}, fmt.Errorf("unsupported float sample size: %d bytes", bps)
 	}
 	return audioformat.Format{
 		SampleRate:     int(wfx.NSamplesPerSec),
 		Channels:       int(wfx.NChannels),
-		BytesPerSample: int(wfx.WBitsPerSample / 8),
+		BytesPerSample: bps,
 		Float:          tag == 3,
 	}, nil
 }

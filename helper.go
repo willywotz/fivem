@@ -194,12 +194,12 @@ func forceTakeScreenshot() {
 }
 
 func startInUserSession(commandLine string) (windows.Handle, <-chan struct{}, error) {
-	handle, done, _, err := startInUserSessionPipe(commandLine)
+	handle, done, _, err := startInUserSessionPipe(commandLine, false)
 	return handle, done, err
 }
 
 func runInUserSession(commandLine string) (string, error) {
-	handle, done, output, err := startInUserSessionPipe(commandLine)
+	handle, done, output, err := startInUserSessionPipe(commandLine, true)
 	if err != nil {
 		return "", err
 	}
@@ -210,11 +210,11 @@ func runInUserSession(commandLine string) (string, error) {
 	return out, nil
 }
 
-// startInUserSessionPipe launches commandLine in the console user session. It
-// returns the process handle open and a channel closed after exit; the caller
-// must close the handle. Output is drained continuously so a long-running child
-// cannot block on a full pipe.
-func startInUserSessionPipe(commandLine string) (windows.Handle, <-chan struct{}, func() string, error) {
+// startInUserSessionPipe launches commandLine in the console user session. The
+// caller owns the returned process handle and closes it after done closes.
+// Output is drained continuously so a long-running child cannot block on a
+// full pipe.
+func startInUserSessionPipe(commandLine string, keepOutput bool) (windows.Handle, <-chan struct{}, func() string, error) {
 	var (
 		sessionID uint32
 		userToken windows.Token
@@ -282,9 +282,11 @@ func startInUserSessionPipe(commandLine string) (windows.Handle, <-chan struct{}
 			var read uint32
 			err := windows.ReadFile(readPipe, buf, &read, nil)
 			if read > 0 {
-				mu.Lock()
-				output.Write(buf[:read])
-				mu.Unlock()
+				if keepOutput {
+					mu.Lock()
+					output.Write(buf[:read])
+					mu.Unlock()
+				}
 				partial = append(partial, buf[:read]...)
 				for {
 					i := bytes.IndexByte(partial, '\n')

@@ -448,7 +448,7 @@
             const machine = selectedMachine();
             const source = machine && (machine.sources || []).find(s => s.id === audioSource.value);
             if (!machine || !machine.online || !source) return;
-            stopAudio(false);
+            stopAudio(true);
             const id = crypto.randomUUID();
             audio.sessionId = id;
             setAudioState('Connecting...');
@@ -521,6 +521,7 @@
         }
 
         audioMachine.addEventListener('change', renderSources);
+        window.addEventListener('beforeunload', () => stopAudio(true));
 
         function closeConnection(code = 1000, reason = "Client initiated close") {
             if (ws && ws.readyState === WebSocket.OPEN) {
