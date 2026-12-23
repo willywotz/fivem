@@ -278,6 +278,31 @@ button { cursor: pointer; }
 .mode-badge.relay { color: #FCD34D; border-color: rgba(245, 158, 11, 0.4); }
 .session-stop { margin-left: auto; min-height: 36px; padding: 0 10px; }
 .session audio { width: 100%; height: 36px; }
+.source-list { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
+.source-list .source-item:focus-visible { outline-offset: -2px; }
+.source-item {
+    display: flex; align-items: center; gap: 10px; width: 100%;
+    min-height: 44px; padding: 8px 10px; text-align: left;
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    color: var(--text);
+    transition: background 150ms ease, border-color 150ms ease;
+}
+.source-item:hover:not(:disabled) { background: var(--muted); border-color: var(--border-strong); }
+.source-item.selected { background: var(--muted); border-color: var(--accent); }
+.source-item:disabled { color: var(--text-muted); cursor: not-allowed; }
+.source-radio {
+    width: 16px; height: 16px; border-radius: 50%; flex: 0 0 auto;
+    border: 2px solid var(--border-strong); display: grid; place-items: center;
+}
+.source-item.selected .source-radio { border-color: var(--accent); }
+.source-item.selected .source-radio::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.source-text { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.source-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.source-meta { font-size: 12px; color: var(--text-muted); }
+.source-tag {
+    margin-left: auto; flex: 0 0 auto; padding: 1px 8px; border-radius: 999px;
+    border: 1px solid var(--border); font-size: 11px; color: var(--text-muted);
+}
 .session-empty { margin: 0; font-size: 13px; color: var(--text-muted); }
 .session-empty[hidden] { display: none; }
 
@@ -363,8 +388,9 @@ button { cursor: pointer; }
             <h2>Audio source</h2>
             <p id="audioMachineLabel" class="audio-machine">No machine selected</p>
         </div>
-        <label class="field-label" for="audioSource">Source</label>
-        <select id="audioSource" disabled></select>
+        <div id="audioSourceLabel" class="field-label">Source</div>
+        <div id="audioSources" class="source-list" role="radiogroup" aria-labelledby="audioSourceLabel"></div>
+        <p id="audioSourceEmpty" class="session-empty">No audio sources for this machine.</p>
         <div class="audio-actions">
             <button id="audioListen" class="btn-primary" type="button" disabled>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></svg>
@@ -405,7 +431,8 @@ const els = {
     messageInput: document.getElementById('messageInput'),
     sendBtn: document.getElementById('sendBtn'),
     audioMachineLabel: document.getElementById('audioMachineLabel'),
-    audioSource: document.getElementById('audioSource'),
+    audioSources: document.getElementById('audioSources'),
+    audioSourceEmpty: document.getElementById('audioSourceEmpty'),
     audioListen: document.getElementById('audioListen'),
     audioStopAll: document.getElementById('audioStopAll'),
     audioSessions: document.getElementById('audioSessions'),
@@ -438,6 +465,8 @@ const state = {
     historyIndex: 0,
     historyDraft: '',
     drafts: new Map(),
+    sourceByMachine: new Map(),
+    audioPanelKey: null,
     clientId: '',
     sessions: [],
     statusLoading: false,
@@ -874,6 +903,12 @@ async function loadStatus() {
 
 /* ---------- controls ---------- */
 
+function selectedAudioSource(machine) {
+    if (!machine) return null;
+    const sources = machine.sources || [];
+    return sources.find(s => s.id === state.sourceByMachine.get(machine.machine_id)) || null;
+}
+
 function updateControls() {
     const m = selectedMachine();
     const open = wsOpen();
@@ -896,9 +931,8 @@ function updateControls() {
     else if (!open) els.commandHint.textContent = 'Waiting for connection...';
     else els.commandHint.textContent = '';
 
-    const sources = (m && m.sources) || [];
-    els.audioSource.disabled = !(canUseMachine && sources.length > 0);
-    els.audioListen.disabled = !(open && canUseMachine && sources.length > 0 && els.audioSource.value);
+    const selectedSource = selectedAudioSource(m);
+    els.audioListen.disabled = !(open && canUseMachine && selectedSource);
     els.audioStopAll.disabled = state.sessions.length === 0;
 }
 
@@ -1110,21 +1144,64 @@ function autoGrow() {
 function renderAudioPanel() {
     const m = selectedMachine();
     els.audioMachineLabel.textContent = m ? machineLabel(m) : 'No machine selected';
-    const prev = els.audioSource.value;
     const sources = (m && m.sources) || [];
-    els.audioSource.innerHTML = '';
-    for (const s of sources) {
-        const opt = document.createElement('option');
-        opt.value = s.id;
-        opt.textContent = s.name + ' (' + s.kind + ')' + (s.is_default ? ' [default]' : '');
-        els.audioSource.appendChild(opt);
+    let selected = selectedAudioSource(m);
+    if (!selected && sources.length) {
+        selected = sources.find(s => s.is_default) || sources[0];
+        if (m) state.sourceByMachine.set(m.machine_id, selected.id);
     }
-    if (sources.some(s => s.id === prev)) {
-        els.audioSource.value = prev;
-    } else {
-        const def = sources.find(s => s.is_default) || sources[0];
-        if (def) els.audioSource.value = def.id;
+    const key = (m ? [m.machine_id, m.online, selected ? selected.id : '', sources.map(s => [s.id, s.name, s.kind, s.is_default].join(':')).join('|')].join('#') : 'none');
+    if (state.audioPanelKey !== key) {
+        state.audioPanelKey = key;
+        els.audioSources.innerHTML = '';
+        const buttons = [];
+        const pick = (idx, focus) => {
+            if (!m || !m.online) return;
+            const target = buttons[idx];
+            if (!target) return;
+            state.sourceByMachine.set(m.machine_id, sources[idx].id);
+            buttons.forEach((b, i) => {
+                const isSelected = i === idx;
+                b.classList[isSelected ? 'add' : 'remove']('selected');
+                b.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+                b.tabIndex = isSelected ? 0 : -1;
+            });
+            if (focus) target.focus();
+            updateControls();
+        };
+        sources.forEach((s, i) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            const isSelected = !!(selected && s.id === selected.id);
+            btn.className = 'source-item' + (isSelected ? ' selected' : '');
+            btn.setAttribute('role', 'radio');
+            btn.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+            btn.tabIndex = isSelected ? 0 : -1;
+            btn.disabled = !(m && m.online);
+            const radio = el('span', 'source-radio');
+            radio.setAttribute('aria-hidden', 'true');
+            const text = el('span', 'source-text');
+            text.appendChild(el('span', 'source-name', s.name));
+            text.appendChild(el('span', 'source-meta', s.kind));
+            btn.append(radio, text);
+            if (s.is_default) btn.appendChild(el('span', 'source-tag', 'default'));
+            btn.addEventListener('click', () => pick(i, false));
+            btn.addEventListener('keydown', event => {
+                let next = -1;
+                if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = (i + 1) % sources.length;
+                else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = (i - 1 + sources.length) % sources.length;
+                else if (event.key === 'Home') next = 0;
+                else if (event.key === 'End') next = sources.length - 1;
+                if (next >= 0) {
+                    event.preventDefault();
+                    pick(next, true);
+                }
+            });
+            buttons.push(btn);
+            els.audioSources.appendChild(btn);
+        });
     }
+    els.audioSourceEmpty.hidden = sources.length > 0;
     els.audioEmpty.hidden = state.sessions.length > 0;
     updateControls();
 }
@@ -1276,7 +1353,7 @@ async function showAudioMode(s) {
 
 async function listenSelected() {
     const machine = selectedMachine();
-    const source = machine && (machine.sources || []).find(s => s.id === els.audioSource.value);
+    const source = selectedAudioSource(machine);
     if (!machine || !machine.online || !source) return;
     const id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 's' + Date.now();
     const s = {
@@ -1402,7 +1479,6 @@ els.messageInput.addEventListener('keydown', function (event) {
         autoGrow();
     }
 });
-els.audioSource.addEventListener('change', updateControls);
 els.audioListen.addEventListener('click', listenSelected);
 els.audioStopAll.addEventListener('click', () => stopAllAudio(true));
 window.addEventListener('beforeunload', () => stopAllAudio(true));

@@ -242,9 +242,23 @@ assert.equal($('machineName').textContent, 'alice@host-a');
 assert.equal($('machinePill').textContent, 'Online');
 assert.equal($('screenshotBtn').disabled, false);
 assert.equal($('messageInput').disabled, false);
-assert.equal($('audioSource').children.length, 2);
-assert.equal($('audioSource').value, 'ep1');
+const sourceButtons = () => $('audioSources').children;
+assert.equal(sourceButtons().length, 2);
+assert.ok(sourceButtons()[0].classList.contains('selected'), 'default source selected');
+assert.equal(sourceButtons()[0].getAttribute('aria-checked'), 'true');
 assert.equal($('audioListen').disabled, false);
+sourceButtons()[0].dispatch('keydown', { key: 'ArrowDown' });
+assert.ok(sourceButtons()[1].classList.contains('selected'), 'arrow key selects next source');
+assert.equal(sourceButtons()[1].tabIndex, 0);
+assert.equal(sourceButtons()[0].tabIndex, -1);
+sourceButtons()[1].dispatch('keydown', { key: 'ArrowUp' });
+assert.ok(sourceButtons()[0].classList.contains('selected'), 'arrow key selects previous source');
+sourceButtons()[1].click();
+assert.ok(sourceButtons()[1].classList.contains('selected'), 'clicked source selected');
+assert.ok(!sourceButtons()[0].classList.contains('selected'));
+assert.equal(sourceButtons()[1].getAttribute('aria-checked'), 'true');
+sourceButtons()[0].click();
+assert.ok(sourceButtons()[0].classList.contains('selected'));
 
 // Drafts stay per machine and switching machines never sends the wrong draft.
 $('messageInput').value = 'draft for m1';
@@ -255,7 +269,8 @@ assert.equal($('machinePill').textContent, 'Offline');
 assert.equal($('screenshotBtn').disabled, true);
 assert.equal($('messageInput').disabled, true);
 assert.equal($('messageInput').value, '', 'm2 has no draft');
-assert.equal($('audioSource').disabled, true);
+assert.equal($('audioListen').disabled, true);
+assert.equal($('audioSourceEmpty').hidden, false, 'offline machine with no sources shows empty note');
 assert.equal($('commandHint').textContent, 'Machine is offline.');
 findMachineButton('alice@host-a').click();
 assert.equal($('machineName').textContent, 'alice@host-a');
@@ -270,7 +285,8 @@ carol.click();
 assert.equal($('machineName').textContent, 'carol@host-c');
 assert.equal($('machinePill').textContent, 'Online');
 assert.equal($('screenshotBtn').disabled, false, 'registered machine supports screenshot');
-assert.equal($('audioSource').disabled, true, 'registered-only machine has no audio source');
+assert.equal($('audioListen').disabled, true, 'registered-only machine has no audio source');
+assert.equal($('audioSourceEmpty').hidden, false, 'registered-only machine shows empty note');
 findMachineButton('alice@host-a').click();
 
 // Per-machine chat: send, get echo, and filter out another machine chat.
