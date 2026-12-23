@@ -19,7 +19,7 @@ TURN (coturn) for WebRTC audio:
 - Open firewall ports: TCP/UDP 3478, TCP 5349, UDP 49152-65535.
   TURN must not go through nginx or the Cloudflare proxy.
 - Write /opt/server/server.env (chown server:server, chmod 600):
-  STUN_URLS=stun:stun.l.google.com:19302
+  STUN_URLS=stun:stun.l.google.com:19302,stun:152.42.209.242:3478
   TURN_URLS=turn:152.42.209.242:3478?transport=udp,turn:152.42.209.242:3478?transport=tcp
   Note: use turns: only when the certificate is publicly trusted and its SAN
   matches the TURN URL host (the Cloudflare Origin CA cert has no IP SAN).
