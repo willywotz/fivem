@@ -153,7 +153,7 @@ vm.runInNewContext(html.match(/<script>([\s\S]*)<\/script>/)[1], env.context);
 const $ = id => env.byId.get(id);
 const socket = env.sockets[0];
 assert.ok(socket, 'websocket created');
-assert.equal(socket.url, 'ws://chat.example/ws?b=true');
+assert.equal(socket.url, 'ws://chat.example/ws?b=true&page=audio');
 
 socket.onopen();
 assert.equal($('connectionStatus').textContent, 'Connected');

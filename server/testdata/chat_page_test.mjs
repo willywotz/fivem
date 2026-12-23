@@ -189,6 +189,7 @@ function makeEnv() {
     Blob: globalThis.Blob,
     atob: globalThis.atob,
     TextEncoder: globalThis.TextEncoder,
+    TextDecoder: globalThis.TextDecoder,
     URLSearchParams: globalThis.URLSearchParams,
     WebSocket: FakeWebSocket,
     fetch,
@@ -214,7 +215,7 @@ const match = html.match(/<script>([\s\S]*)<\/script>/);
 assert.ok(match, 'inline script found');
 
 const env = makeEnv();
-vm.runInNewContext(match[1], env.context);
+vm.runInNewContext(match[1] + '\nglobalThis.__state = state;', env.context);
 
 const $ = id => env.byId.get(id);
 const socket = env.sockets[0];
@@ -340,18 +341,53 @@ assert.ok(texts().includes('other machine only'));
 assert.ok(texts().includes('hello machine'));
 findMachineButton('alice@host-a').click();
 
-// Screenshot command and result rendering.
+// Screenshot: without RTCPeerConnection the page uses the relay command,
+// then renders binary WebP frames pushed over the WebSocket.
+const shotFrameBytes = (header, imageBytes = []) => {
+  const hdr = new TextEncoder().encode(JSON.stringify(header));
+  const out = new Uint8Array(2 + hdr.length + imageBytes.length);
+  out[0] = (hdr.length >> 8) & 255;
+  out[1] = hdr.length & 255;
+  out.set(hdr, 2);
+  out.set(imageBytes, 2 + hdr.length);
+  return out;
+};
+const toArrayBuffer = u8 => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+const rawSent = () => env.sent.map(m => m.data).filter(d => typeof d === 'string');
+const jsonSent = action => env.sent
+  .map(m => { try { return typeof m.data === 'string' ? JSON.parse(m.data) : null; } catch { return null; } })
+  .filter(d => d && d.action === action);
+
 $('screenshotBtn').click();
-assert.ok(env.sent.some(m => m.data === 'screenshot machine_id=m1'));
+const shotCmd = rawSent().find(d => d.startsWith('screenshot machine_id=m1 shot_id='));
+assert.ok(shotCmd, 'relay screenshot command sent with shot_id');
+const relayShotId = shotCmd.split('shot_id=')[1];
+assert.ok(/^[a-z0-9]+$/i.test(relayShotId), 'shot_id is safe');
+socket.onmessage({ data: toArrayBuffer(shotFrameBytes({
+  shot_id: relayShotId, machine_id: 'm1', hostname: 'host-a', username: 'alice',
+  display_index: 0, display_bounds: { x: 0, y: 0, w: 1920, h: 1080 }, final: true,
+}, new Uint8Array([1, 2, 3]))) });
+const shotCards = () => $('messages').querySelectorAll('.shot-card');
+assert.equal(shotCards().length, 1);
+assert.equal(shotCards()[0].querySelector('.shot-mode').textContent, 'relay', 'relay mode badge');
+const img = $('messages').querySelectorAll('img').find(i => i.src && i.src.startsWith('blob:'));
+assert.ok(img, 'screenshot image rendered');
+assert.ok(img.alt.includes('host-a'), 'image has alt text');
+
+// A second display for the same shot updates the same row instead of adding one.
+socket.onmessage({ data: toArrayBuffer(shotFrameBytes({
+  shot_id: relayShotId, machine_id: 'm1', hostname: 'host-a', username: 'alice',
+  display_index: 1, display_bounds: { x: 1920, y: 0, w: 1280, h: 720 }, final: true,
+}, new Uint8Array([4, 5, 6]))) });
+assert.equal(shotCards().length, 1, 'second display merged into one row');
+assert.equal(shotCards()[0].querySelectorAll('img').length, 2, 'both displays shown');
+
+// Legacy JSON screenshot payload from an older agent still renders.
 sendJSON({
   action: 'screenshot', machine_id: 'm1', hostname: 'host-a', username: 'alice',
   data: [{ display_index: 0, display_bounds: { x: 0, y: 0, w: 1920, h: 1080 }, image: 'data:image/jpeg;base64,/9j/4AAQ' }],
 });
-const shots = $('messages').querySelectorAll('.shot-card');
-assert.equal(shots.length, 1);
-const img = $('messages').querySelectorAll('img').find(i => i.src && i.src.startsWith('blob:'));
-assert.ok(img, 'screenshot image rendered');
-assert.ok(img.alt.includes('host-a'), 'image has alt text');
+assert.equal(shotCards().length, 2, 'legacy screenshot row rendered');
 
 // Shell command sends as raw text and shows the administrator output.
 $('shellInput').value = 'whoami /groups';
@@ -395,6 +431,10 @@ let pcStats = new Map();
 class FakePC {
   constructor(cfg) { this.cfg = cfg; this.connectionState = 'new'; pcInstances.push(this); }
   addTransceiver() {}
+  createDataChannel(name, opts) {
+    this.dc = { name, opts, binaryType: '', onopen: null, onmessage: null };
+    return this.dc;
+  }
   async createOffer() { return { sdp: 'offer-sdp' }; }
   async setLocalDescription() {}
   async setRemoteDescription() { this.remoteDescription = true; }
@@ -476,5 +516,79 @@ assert.equal(sourceToggle.textContent, 'Listen', 'toggle returns to listen');
 assert.equal($('audioStopAll').disabled, true, 'stop all disabled with no sessions');
 const stopCount = env.sent.filter(m => { try { return JSON.parse(m.data).action === 'audio_stop'; } catch { return false; } }).length;
 assert.equal(stopCount, 1, 'one audio_stop sent');
+
+// Screenshot P2P: offer goes out, answer and chunked data channel frames arrive.
+const shotOffersBefore = jsonSent('shot_offer').length;
+$('screenshotBtn').click();
+await ticks();
+await ticks();
+const offers = jsonSent('shot_offer');
+assert.equal(offers.length, shotOffersBefore + 1, 'shot_offer sent');
+const p2pOffer = offers[offers.length - 1];
+assert.equal(p2pOffer.machine_id, 'm1');
+assert.equal(p2pOffer.sdp, 'offer-sdp');
+const p2pPC = pcInstances[pcInstances.length - 1];
+assert.equal(p2pPC.dc.name, 'shots');
+assert.equal(p2pPC.dc.opts.ordered, true);
+assert.equal(p2pPC.dc.binaryType, 'arraybuffer');
+
+sendJSON({ action: 'shot_answer', shot_id: p2pOffer.shot_id, sdp: 'p2p-answer' });
+await ticks();
+assert.equal(p2pPC.remoteDescription, true, 'shot answer applied');
+
+p2pPC.dc.onopen();
+const p2pFrame = shotFrameBytes({
+  shot_id: p2pOffer.shot_id, machine_id: 'm1', hostname: 'host-a', username: 'alice',
+  display_index: 0, display_bounds: { x: 0, y: 0, w: 1920, h: 1080 }, final: true,
+}, new Uint8Array([7, 8, 9]));
+const streamed = new Uint8Array(4 + p2pFrame.length);
+new DataView(streamed.buffer).setUint32(0, p2pFrame.length);
+streamed.set(p2pFrame, 4);
+// Deliver in two chunks to exercise the stream reassembly.
+p2pPC.dc.onmessage({ data: toArrayBuffer(streamed.slice(0, 10)) });
+p2pPC.dc.onmessage({ data: toArrayBuffer(streamed.slice(10)) });
+const p2pRow = shotCards().find(c => c.querySelector('.shot-mode')?.textContent === 'p2p');
+assert.ok(p2pRow, 'p2p screenshot row rendered');
+assert.ok(p2pRow.querySelectorAll('img').some(i => i.src.startsWith('blob:')));
+assert.equal(p2pPC.connectionState, 'closed', 'p2p pc closed after final frame');
+assert.ok(jsonSent('shot_stop').some(s => s.shot_id === p2pOffer.shot_id), 'shot_stop sent after final frame');
+
+// Failure: P2P connect timeout falls back to the relay command.
+$('screenshotBtn').click();
+await ticks();
+await ticks();
+const timeoutOffer = jsonSent('shot_offer').pop();
+const timeoutPC = pcInstances[pcInstances.length - 1];
+const timeoutTimer = env.timers.filter(t => !t.interval && t.ms === 3000).pop();
+assert.ok(timeoutTimer, 'p2p timeout timer armed');
+timeoutTimer.fn();
+assert.ok(rawSent().some(d => d === 'screenshot machine_id=m1 shot_id=' + timeoutOffer.shot_id), 'relay fallback sent');
+assert.equal(timeoutPC.connectionState, 'closed', 'timed out pc closed');
+assert.ok(jsonSent('shot_stop').some(s => s.shot_id === timeoutOffer.shot_id), 'stopped abandoned p2p session');
+socket.onmessage({ data: toArrayBuffer(shotFrameBytes({
+  shot_id: timeoutOffer.shot_id, machine_id: 'm1', hostname: 'host-a', username: 'alice',
+  display_index: 0, display_bounds: { x: 0, y: 0, w: 1920, h: 1080 }, final: true,
+}, new Uint8Array([10, 11, 12]))) });
+const fallbackRow = shotCards().find(c => c.querySelectorAll('figcaption').some(f => f.textContent.includes('Display 0')) && c.querySelector('.shot-mode')?.textContent === 'relay');
+assert.ok(fallbackRow, 'relay fallback row rendered');
+assert.equal(stateShotAttempts(), 0, 'attempt cleaned after relay final');
+
+// Failure: machine-side shot_error also falls back to the relay.
+const offersBeforeError = jsonSent('shot_offer').length;
+$('screenshotBtn').click();
+await ticks();
+await ticks();
+const errorOffer = jsonSent('shot_offer')[offersBeforeError];
+sendJSON({ action: 'shot_error', shot_id: errorOffer.shot_id, message: 'machine offline' });
+assert.ok(rawSent().some(d => d === 'screenshot machine_id=m1 shot_id=' + errorOffer.shot_id), 'relay fallback after shot_error');
+socket.onmessage({ data: toArrayBuffer(shotFrameBytes({
+  shot_id: errorOffer.shot_id, machine_id: 'm1', hostname: 'host-a', username: 'alice',
+  display_index: 0, display_bounds: { x: 0, y: 0, w: 1920, h: 1080 }, final: true,
+}, new Uint8Array([13]))) });
+assert.equal(stateShotAttempts(), 0, 'attempt cleaned after error fallback');
+
+function stateShotAttempts() {
+  return env.context.__state.shotAttempts.size;
+}
 
 console.log('chat_page_test: all assertions passed');

@@ -439,6 +439,9 @@ const LS_HISTORY = 'fivem.chat.history';
 const LS_SELECTED = 'fivem.chat.selected';
 const MAX_MESSAGES = 300;
 const MAX_CHAT_BYTES = 4096;
+const SHOT_P2P_TIMEOUT_MS = 3000;
+const MAX_SHOT_FRAME_BYTES = 32 * 1024 * 1024;
+const MAX_SHOT_HEADER_BYTES = 8192;
 
 const els = {
     status: document.getElementById('connectionStatus'),
@@ -498,6 +501,7 @@ const state = {
     sourceRows: new Map(),
     clientId: '',
     sessions: [],
+    shotAttempts: new Map(),
     statusLoading: false,
 };
 
@@ -677,6 +681,7 @@ function renderScreenshotRow(row) {
     head.appendChild(svgEl(['M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z', 'M12 13m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0'], 16));
     const who = [row.username, row.hostname].filter(Boolean).join('@') || row.machine_id;
     head.appendChild(el('strong', '', who + (row.machine_id ? ' (' + row.machine_id + ')' : '')));
+    if (row.mode) head.appendChild(el('span', 'shot-mode', row.mode));
     const t = el('time', '', formatTime(row.ts));
     head.appendChild(t);
     card.appendChild(head);
@@ -1004,6 +1009,7 @@ function connectWebSocket() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws?b=true`;
     const ws = new WebSocket(wsUrl);
+    ws.binaryType = 'arraybuffer';
     state.ws = ws;
 
     ws.onopen = function () {
@@ -1022,6 +1028,10 @@ function connectWebSocket() {
 
     ws.onmessage = function (event) {
         if (event.data === 'pong') return;
+        if (typeof event.data !== 'string') {
+            handleRelayShotFrame(event.data);
+            return;
+        }
         try {
             const data = JSON.parse(event.data);
             if (data.action === 'hello') {
@@ -1038,6 +1048,10 @@ function connectWebSocket() {
             }
             if (typeof data.action === 'string' && data.action.startsWith('audio_')) {
                 handleAudioMessage(data);
+                return;
+            }
+            if (typeof data.action === 'string' && data.action.startsWith('shot_')) {
+                handleShotMessage(data);
                 return;
             }
             if (data.action === 'chat') {
@@ -1097,6 +1111,7 @@ function connectWebSocket() {
         if (state.ws !== ws) return;
         if (state.pingTimer) { clearInterval(state.pingTimer); state.pingTimer = null; }
         stopAllAudio(false);
+        stopShotAttempts();
         const reason = event.reason || 'No reason provided';
         addRow({ machine_id: '', kind: 'system', text: `Disconnected from WebSocket: code ${event.code}, reason: ${reason}` });
         updateStatus('Disconnected');
@@ -1156,10 +1171,237 @@ function pushHistory(text) {
     try { window.localStorage.setItem(LS_HISTORY, JSON.stringify(state.history)); } catch (e) { console.error(e); }
 }
 
+function newShotId() {
+    if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID().replace(/-/g, '').slice(0, 32);
+    return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+}
+
 function takeScreenshot() {
     const m = selectedMachine();
     if (!m || !m.online || !wsOpen()) return;
-    state.ws.send('screenshot machine_id=' + m.machine_id);
+    if (typeof RTCPeerConnection !== 'function') {
+        wsSendShotRelay(m.machine_id, newShotId());
+        return;
+    }
+    startShotP2P(m.machine_id, newShotId());
+}
+
+function wsSendShotRelay(machineID, shotId) {
+    if (!wsOpen()) return;
+    state.ws.send('screenshot machine_id=' + machineID + ' shot_id=' + shotId);
+}
+
+function concatBytes(a, b) {
+    const out = new Uint8Array(a.length + b.length);
+    out.set(a);
+    out.set(b, a.length);
+    return out;
+}
+
+function parseShotFrame(buffer) {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    if (bytes.length < 2 || bytes.length > MAX_SHOT_FRAME_BYTES) return null;
+    const hdrLen = (bytes[0] << 8) | bytes[1];
+    if (!hdrLen || hdrLen > MAX_SHOT_HEADER_BYTES || 2 + hdrLen > bytes.length) return null;
+    let header;
+    try {
+        header = JSON.parse(new TextDecoder().decode(bytes.subarray(2, 2 + hdrLen)));
+    } catch (e) {
+        return null;
+    }
+    return { header, image: bytes.subarray(2 + hdrLen) };
+}
+
+function upsertShotRow(header, imageBytes, mode) {
+    const machineID = header.machine_id || '';
+    const key = machineID + '|' + (header.shot_id || '');
+    let url = '';
+    if (imageBytes && imageBytes.length) {
+        try {
+            url = URL.createObjectURL(new Blob([imageBytes], { type: 'image/webp' }));
+        } catch (e) {
+            console.error('Failed to build screenshot blob', e);
+        }
+    }
+    const shot = {
+        display_index: header.display_index,
+        display_bounds: header.display_bounds,
+        error: header.error || '',
+        url,
+    };
+    const row = state.rows.find(r => r.kind === 'screenshot' && r.shotKey === key);
+    if (!row) {
+        addRow({
+            machine_id: machineID,
+            kind: 'screenshot',
+            hostname: header.hostname || '',
+            username: header.username || '',
+            shotKey: key,
+            mode: mode || 'relay',
+            shots: [shot],
+        });
+        return;
+    }
+    if (mode) row.mode = mode;
+    const i = row.shots.findIndex(s => s.display_index === shot.display_index);
+    if (i >= 0) {
+        if (row.shots[i].url) { try { URL.revokeObjectURL(row.shots[i].url); } catch (e) { console.error(e); } }
+        row.shots[i] = shot;
+    } else {
+        row.shots.push(shot);
+    }
+    renderMessages();
+}
+
+function handleRelayShotFrame(buffer) {
+    const frame = parseShotFrame(buffer);
+    if (!frame) return;
+    upsertShotRow(frame.header, frame.image, 'relay');
+    if (frame.header.final && frame.header.shot_id) finishShotAttempt(state.shotAttempts.get(frame.header.shot_id));
+}
+
+function closeShotAttemptPC(attempt) {
+    const pc = attempt.pc;
+    attempt.pc = null;
+    if (pc) { try { pc.close(); } catch (e) { console.error(e); } }
+}
+
+function finishShotAttempt(attempt) {
+    if (!attempt || attempt.finished) return;
+    attempt.finished = true;
+    if (attempt.timer) { clearTimeout(attempt.timer); attempt.timer = null; }
+    closeShotAttemptPC(attempt);
+    wsSend({ action: 'shot_stop', shot_id: attempt.id });
+    state.shotAttempts.delete(attempt.id);
+}
+
+function fallbackShotToRelay(attempt) {
+    if (!attempt || attempt.fellBack || attempt.finished) return;
+    attempt.fellBack = true;
+    if (attempt.timer) { clearTimeout(attempt.timer); attempt.timer = null; }
+    closeShotAttemptPC(attempt);
+    wsSend({ action: 'shot_stop', shot_id: attempt.id });
+    wsSendShotRelay(attempt.machineId, attempt.id);
+}
+
+function stopShotAttempts() {
+    for (const attempt of [...state.shotAttempts.values()]) {
+        if (attempt.timer) { clearTimeout(attempt.timer); attempt.timer = null; }
+        closeShotAttemptPC(attempt);
+    }
+    state.shotAttempts.clear();
+}
+
+async function startShotP2P(machineID, shotId) {
+    const attempt = {
+        id: shotId,
+        machineId: machineID,
+        pc: null,
+        pendingIce: [],
+        timer: null,
+        fellBack: false,
+        finished: false,
+        opened: false,
+        buffered: new Uint8Array(0),
+    };
+    state.shotAttempts.set(shotId, attempt);
+
+    let iceServers = [];
+    try {
+        const resp = await fetch('/v1/turn-credentials');
+        if (resp.ok) {
+            const cfg = await resp.json();
+            iceServers = cfg.ice_servers || [];
+        }
+    } catch (e) {
+        console.warn('TURN credentials unavailable, using direct mode', e);
+    }
+    if (state.shotAttempts.get(shotId) !== attempt) return;
+
+    let pc;
+    try {
+        const forceRelay = new URLSearchParams(location.search).get('relay') === '1';
+        pc = new RTCPeerConnection(forceRelay ? { iceServers, iceTransportPolicy: 'relay' } : { iceServers });
+    } catch (e) {
+        console.error('RTCPeerConnection failed', e);
+        fallbackShotToRelay(attempt);
+        return;
+    }
+    attempt.pc = pc;
+    const dc = pc.createDataChannel('shots', { ordered: true });
+    dc.binaryType = 'arraybuffer';
+    dc.onopen = () => {
+        attempt.opened = true;
+        if (attempt.timer) { clearTimeout(attempt.timer); attempt.timer = null; }
+    };
+    dc.onmessage = e => {
+        if (attempt.finished) return;
+        attempt.buffered = concatBytes(attempt.buffered, new Uint8Array(e.data));
+        while (attempt.buffered.length >= 4) {
+            const len = new DataView(attempt.buffered.buffer, attempt.buffered.byteOffset, 4).getUint32(0);
+            if (len === 0 || len > MAX_SHOT_FRAME_BYTES) {
+                attempt.buffered = new Uint8Array(0);
+                break;
+            }
+            if (attempt.buffered.length < 4 + len) break;
+            const frame = parseShotFrame(attempt.buffered.slice(4, 4 + len));
+            attempt.buffered = attempt.buffered.slice(4 + len);
+            if (!frame) continue;
+            upsertShotRow(frame.header, frame.image, 'p2p');
+            if (frame.header.final) finishShotAttempt(attempt);
+        }
+    };
+    pc.onicecandidate = e => {
+        if (!e.candidate || attempt.pc !== pc) return;
+        wsSend({ action: 'shot_ice', shot_id: shotId, candidate: e.candidate.toJSON() });
+    };
+    pc.onconnectionstatechange = () => {
+        if (attempt.pc !== pc) return;
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') fallbackShotToRelay(attempt);
+    };
+    attempt.timer = setTimeout(() => {
+        if (!attempt.opened) fallbackShotToRelay(attempt);
+    }, SHOT_P2P_TIMEOUT_MS);
+    try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        if (state.shotAttempts.get(shotId) !== attempt) return;
+        wsSend({ action: 'shot_offer', machine_id: machineID, shot_id: shotId, sdp: offer.sdp });
+    } catch (e) {
+        console.error('shot createOffer failed', e);
+        fallbackShotToRelay(attempt);
+    }
+}
+
+function handleShotMessage(data) {
+    const attempt = state.shotAttempts.get(data.shot_id);
+    if (!attempt) return;
+    switch (data.action) {
+    case 'shot_answer': {
+        const pc = attempt.pc;
+        if (!pc) break;
+        pc.setRemoteDescription({ type: 'answer', sdp: data.sdp })
+            .then(async () => {
+                const queued = attempt.pendingIce;
+                attempt.pendingIce = [];
+                for (const c of queued) {
+                    try { await pc.addIceCandidate(c); } catch (e) { console.error(e); }
+                }
+            })
+            .catch(e => { console.error('shot setRemoteDescription failed', e); fallbackShotToRelay(attempt); });
+        break;
+    }
+    case 'shot_ice': {
+        const pc = attempt.pc;
+        if (!pc) break;
+        if (pc.remoteDescription) pc.addIceCandidate(data.candidate).catch(e => console.error(e));
+        else attempt.pendingIce.push(data.candidate);
+        break;
+    }
+    case 'shot_error':
+        fallbackShotToRelay(attempt);
+        break;
+    }
 }
 
 function runShell() {

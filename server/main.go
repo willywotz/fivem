@@ -36,17 +36,27 @@ var upgrader = websocket.Upgrader{
 
 var (
 	wsConnections               = make(map[*wsConn]bool)
+	wsConnPages                 = make(map[*wsConn]string)
 	wsConnectionsMutex          = &sync.Mutex{}
 	wsConnectionsMachineID      = make(map[string]*wsConn)
 	wsMachineInfo               = make(map[string]registeredMachine)
 	wsConnectionsMachineIDMutex = &sync.Mutex{}
 	wsChannel                   = make(chan Message, 100)
 	audioRelay                  = newAudioHub()
+	shotRelay                   = newShotHub()
 )
 
 type Message struct {
-	Type int           `json:"type"`
-	Data *bytes.Buffer `json:"data"`
+	Type     int           `json:"type"`
+	Data     *bytes.Buffer `json:"data"`
+	ChatOnly bool          `json:"-"`
+}
+
+func isBroadcastTarget(browser bool, page string, msg Message) bool {
+	if !browser {
+		return false
+	}
+	return !(msg.ChatOnly && page == "audio")
 }
 
 func serveStaticHTML(w http.ResponseWriter, name string) {
@@ -69,11 +79,14 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	c := &wsConn{Conn: raw, id: newConnID()}
 	browser := r.URL.Query().Get("b") == "true"
+	page := r.URL.Query().Get("page")
 	defer func() {
 		wsConnectionsMutex.Lock()
 		delete(wsConnections, c)
+		delete(wsConnPages, c)
 		wsConnectionsMutex.Unlock()
 		audioRelay.Disconnect(c)
+		shotRelay.Disconnect(c)
 		if browser {
 			audioRelay.removeBrowser(c)
 		}
@@ -122,6 +135,7 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 
 	wsConnectionsMutex.Lock()
 	wsConnections[c] = browser
+	wsConnPages[c] = page
 	wsConnectionsMutex.Unlock()
 	if browser {
 		audioRelay.addBrowser(c)
@@ -139,6 +153,8 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 		extendDeadline()
 		if messageType == websocket.TextMessage {
 			handleText(c, p)
+		} else if messageType == websocket.BinaryMessage {
+			handleShotFrame(c, p)
 		}
 	}
 
@@ -164,6 +180,10 @@ func handleText(c *wsConn, p []byte) {
 	var sig Signal
 	if err := json.Unmarshal(p, &sig); err == nil && strings.HasPrefix(sig.Action, "audio_") {
 		audioRelay.Handle(c, sig)
+		return
+	}
+	var shot shotSignal
+	if err := json.Unmarshal(p, &shot); err == nil && shotRelay.Handle(c, shot) {
 		return
 	}
 
@@ -212,10 +232,17 @@ func handleText(c *wsConn, p []byte) {
 	} else if data.Action == "chat" {
 		handleChat(c, data.MachineID, data.Text)
 	} else if data.Action == "screenshot" {
+		wsConnectionsMachineIDMutex.Lock()
+		trusted := wsConnectionsMachineID[data.MachineID] == c
+		wsConnectionsMachineIDMutex.Unlock()
+		if !trusted {
+			return
+		}
 		log.Printf("Received screenshot data from %s, %s, %s", data.MachineID, data.Hostname, data.Username)
 		wsChannel <- Message{
-			Type: websocket.TextMessage,
-			Data: bytes.NewBuffer(p),
+			Type:     websocket.TextMessage,
+			Data:     bytes.NewBuffer(p),
+			ChatOnly: true,
 		}
 	} else if data.Action == "shell_result" {
 		wsConnectionsMachineIDMutex.Lock()
@@ -357,16 +384,47 @@ func handleChat(c *wsConn, machineID, raw string) {
 	}
 }
 
+func shotIDArg(parts []string) string {
+	for _, part := range parts {
+		if strings.HasPrefix(part, "shot_id=") {
+			id := strings.TrimPrefix(part, "shot_id=")
+			if len(id) > 0 && len(id) <= 64 && validShotID(id) {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+func validShotID(id string) bool {
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func takeScreenshotPayload(shotID string) []byte {
+	if shotID == "" {
+		return []byte("take_screenshot")
+	}
+	return []byte("take_screenshot shot_id=" + shotID)
+}
+
 func handleScreenshotCommand(c *wsConn, p []byte) {
 	parts := strings.Split(string(p), " ")
 	if len(parts) < 2 || len(parts[1]) < 3 {
 		writeCommandResult(c, "", false, "Invalid screenshot command")
 		return
 	}
+	shotID := shotIDArg(parts)
+	payload := takeScreenshotPayload(shotID)
 	if strings.HasPrefix(parts[1], "all") {
 		wsConnectionsMachineIDMutex.Lock()
 		for machineID, targetConn := range wsConnectionsMachineID {
-			if err := targetConn.WriteMessage(websocket.TextMessage, []byte("take_screenshot")); err != nil {
+			if err := targetConn.WriteMessage(websocket.TextMessage, payload); err != nil {
 				log.Printf("Error sending screenshot command to machine ID %s: %v", machineID, err)
 				writeCommandResult(c, machineID, false, "Failed to send screenshot command to machine ID "+machineID)
 				continue
@@ -389,7 +447,7 @@ func handleScreenshotCommand(c *wsConn, p []byte) {
 			writeCommandResult(c, targetMachineID, false, "Machine ID not found")
 			return
 		}
-		if err := targetConn.WriteMessage(websocket.TextMessage, []byte("take_screenshot")); err != nil {
+		if err := targetConn.WriteMessage(websocket.TextMessage, payload); err != nil {
 			log.Printf("Error sending screenshot command to machine ID %s: %v", targetMachineID, err)
 			writeCommandResult(c, targetMachineID, false, "Failed to send screenshot command")
 			return
@@ -482,7 +540,7 @@ func main() {
 			wsConnectionsMutex.Lock()
 			targets := make([]*wsConn, 0, len(wsConnections))
 			for conn, b := range wsConnections {
-				if b {
+				if isBroadcastTarget(b, wsConnPages[conn], msg) {
 					targets = append(targets, conn)
 				}
 			}

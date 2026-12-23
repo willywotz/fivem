@@ -653,7 +653,7 @@ function handleMessage(event) {
 
 function connectWebSocket() {
     const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-    const ws = new WebSocket(proto + location.host + '/ws?b=true');
+    const ws = new WebSocket(proto + location.host + '/ws?b=true&page=audio');
     state.ws = ws;
     ws.onopen = () => {
         if (state.ws !== ws) return;

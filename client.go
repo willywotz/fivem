@@ -3,11 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
-	"image/jpeg"
 	"log/slog"
 	"net"
 	"net/http"
@@ -155,8 +153,15 @@ func handleWebsocket(from string) {
 		defer writeMu.Unlock()
 		return conn.WriteJSON(v)
 	}
+	sendBinary := func(p []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return conn.WriteMessage(websocket.BinaryMessage, p)
+	}
 
 	conn.SetPingHandler(func(appData string) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
 		return conn.WriteMessage(websocket.PongMessage, []byte(appData))
 	})
 
@@ -173,6 +178,9 @@ func handleWebsocket(from string) {
 	})
 	slog.Info("registered machine", "machine_id", localMachineID, "hostname", localHostname, "username", localUsername)
 
+	shotP2P := newShotP2PManager(sendJSON, localMachineID, localHostname, localUsername)
+	defer shotP2P.closeAll()
+
 	for {
 		messageType, p, err := conn.ReadMessage()
 		if err != nil {
@@ -184,47 +192,42 @@ func handleWebsocket(from string) {
 			continue
 		}
 		if len(p) >= 15 && string(p[:15]) == "take_screenshot" {
-			slog.Info("taking screenshot")
-
-			var data struct {
-				Action    string `json:"action"`
-				MachineID string `json:"machine_id"`
-				Hostname  string `json:"hostname"`
-				Username  string `json:"username"`
-
-				Data  []*CaptureScreenshotItem `json:"data"`
-				Error string                   `json:"error"`
+			shotID := shotIDFromCommand(p)
+			if shotID == "" {
+				shotID = newShotID()
 			}
-
-			data.Action = "screenshot"
-			data.MachineID = localMachineID
-			data.Hostname = localHostname
-			data.Username = localUsername
-
-			var err error
-			if data.Data, err = CaptureScreenshot(); err != nil {
-				data.Error = fmt.Sprintf("failed to capture screenshot: %v", err)
-				slog.Error("failed to capture screenshot", "err", err)
-			}
-
-			if err := sendJSON(data); err != nil {
-				slog.Error("failed to send screenshot results", "err", err)
-			}
-
+			slog.Info("taking screenshot", "shot_id", shotID)
+			go func(shotID string) {
+				results, err := CaptureScreenshot()
+				if err != nil {
+					slog.Error("failed to capture screenshot", "err", err)
+				}
+				sendShotResults(sendBinary, shotID, localMachineID, localHostname, localUsername, results, err)
+			}(shotID)
 			continue
 		}
 
 		var req struct {
-			Action  string `json:"action"`
-			Command string `json:"command"`
+			Action    string          `json:"action"`
+			Command   string          `json:"command"`
+			ShotID    string          `json:"shot_id"`
+			SDP       string          `json:"sdp"`
+			Candidate json.RawMessage `json:"candidate"`
 		}
-		if json.Unmarshal(p, &req) == nil && req.Action == "shell" && strings.TrimSpace(req.Command) != "" {
+		if json.Unmarshal(p, &req) != nil {
+			continue
+		}
+		if req.Action == "shell" && strings.TrimSpace(req.Command) != "" {
 			go func(command string) {
 				result := runShellCommand(localMachineID, command)
 				if err := sendJSON(result); err != nil {
 					slog.Error("failed to send shell results", "err", err)
 				}
 			}(req.Command)
+			continue
+		}
+		if strings.HasPrefix(req.Action, "shot_") {
+			shotP2P.handle(req.Action, req.ShotID, req.SDP, req.Candidate)
 		}
 	}
 }
@@ -402,8 +405,10 @@ func getOrDefaultMap[T any](m map[string]T, key string, defaultValue ...T) T {
 type CaptureScreenshotItem struct {
 	DisplayIndex  int             `json:"display_index"`
 	DisplayBounds image.Rectangle `json:"display_bounds"`
-	Image         string          `json:"image"`
-	Error         string          `json:"error"`
+	Width         int             `json:"width,omitempty"`
+	Height        int             `json:"height,omitempty"`
+	Image         []byte          `json:"image,omitempty"`
+	Error         string          `json:"error,omitempty"`
 }
 
 func CaptureScreenshot() (results []*CaptureScreenshotItem, err error) {
@@ -464,21 +469,14 @@ func CaptureScreenshot() (results []*CaptureScreenshotItem, err error) {
 			continue
 		}
 
-		var buf bytes.Buffer
-
-		// if err := png.Encode(&buf, img); err != nil {
-		// 	r.Error = fmt.Sprintf("failed to encode screenshot: %v", err)
-		// 	results = append(results, r)
-		// 	continue
-		// }
-
-		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 80}); err != nil {
+		data, w, h, err := encodeScreenshot(img)
+		if err != nil {
 			r.Error = fmt.Sprintf("failed to encode screenshot: %v", err)
 			results = append(results, r)
 			continue
 		}
-
-		r.Image = base64.StdEncoding.EncodeToString(buf.Bytes())
+		r.Width, r.Height = w, h
+		r.Image = data
 		results = append(results, r)
 	}
 
