@@ -180,3 +180,72 @@ func TestNextStreamRetry(t *testing.T) {
 		}
 	}
 }
+
+func TestFrameWriterDisplaysOnChange(t *testing.T) {
+	var mu sync.Mutex
+	var written [][]byte
+	a := []stream.Display{{Index: 0, Bounds: image.Rect(0, 0, 10, 10)}}
+	b := []stream.Display{{Index: 0, Bounds: image.Rect(20, 0, 30, 10)}}
+	c := []stream.Display{{Index: 1, Bounds: image.Rect(40, 0, 50, 10)}}
+	w := newFrameWriter(ShotHeader{StreamID: "s1"}, a, func(raw []byte) error {
+		mu.Lock()
+		written = append(written, append([]byte(nil), raw...))
+		mu.Unlock()
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = w.Run(ctx) }()
+	waitCount := func(n int) {
+		deadline := time.Now().Add(time.Second)
+		for {
+			mu.Lock()
+			got := len(written)
+			mu.Unlock()
+			if got >= n {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %d frames (have %d)", n, got)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	headerAt := func(i int) ShotHeader {
+		mu.Lock()
+		raw := written[i]
+		mu.Unlock()
+		hb, _, ok := parseShotFrame(raw)
+		if !ok {
+			t.Fatalf("bad frame %d", i)
+		}
+		var h ShotHeader
+		if err := json.Unmarshal(hb, &h); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	cfg := stream.NormalizeConfig(stream.Config{StreamID: "s1"})
+	_ = w.Submit(stream.Frame{DisplayIndex: 0, Bounds: image.Rect(0, 0, 10, 10), Image: img}, cfg)
+	waitCount(1)
+	if h := headerAt(0); len(h.Displays) != 1 || h.Displays[0].Bounds != a[0].Bounds {
+		t.Fatalf("first header displays = %+v", h.Displays)
+	}
+	w.SetDisplays(b)
+	_ = w.Submit(stream.Frame{DisplayIndex: 0, Bounds: b[0].Bounds, Image: img}, cfg)
+	waitCount(2)
+	if h := headerAt(1); len(h.Displays) != 1 || h.Displays[0].Bounds != b[0].Bounds {
+		t.Fatalf("changed header displays = %+v", h.Displays)
+	}
+	_ = w.Submit(stream.Frame{DisplayIndex: 0, Bounds: b[0].Bounds, Image: img}, cfg)
+	waitCount(3)
+	if h := headerAt(2); len(h.Displays) != 0 {
+		t.Fatalf("unchanged frame must omit displays: %+v", h.Displays)
+	}
+	w.SetDisplays(c)
+	waitCount(4)
+	if h := headerAt(3); !h.Unchanged || len(h.Displays) != 1 || h.Displays[0].Index != 1 {
+		t.Fatalf("display-only header = %+v", h)
+	}
+}

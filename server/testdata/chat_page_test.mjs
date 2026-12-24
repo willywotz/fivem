@@ -501,6 +501,17 @@ for (const c of checks) {
 }
 up = jsonSent('stream_update').pop();
 assert.deepEqual(up.display_indices, [0, 1], 'multi display update');
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: liveId, seq: 5, display_index: 0 }, new Uint8Array([1]))) });
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: liveId, seq: 6, display_index: 1 }, new Uint8Array([2]))) });
+const revokedBeforeLayout = env.revoked.length;
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({
+  stream_id: liveId, seq: 7, display_index: 0,
+  displays: [{ index: 0, bounds: {} }, { index: 2, bounds: {} }],
+}, new Uint8Array([1]))) });
+assert.equal(env.context.__state.live.displays.length, 2, 'mid-stream display list accepted');
+assert.equal($('liveDisplayList').querySelectorAll('input').length, 2, 'mid-stream checkboxes updated');
+assert.equal(liveImgs().length, 1, 'removed display image dropped');
+assert.ok(env.revoked.length > revokedBeforeLayout, 'removed display blob revoked');
 
 sendJSON({ action: 'stream_stop', stream_id: liveId, message: 'replaced' });
 assert.equal($('livePanel').hidden, false, 'replaced message keeps panel visible');

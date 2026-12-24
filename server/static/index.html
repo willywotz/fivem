@@ -2653,13 +2653,15 @@ function ensureLiveImage(index) {
     img.alt = liveAlt(index);
     entry = { img, url: '', lastAt: 0 };
     state.live.frames.set(index, entry);
-    els.liveImages.appendChild(img);
     return entry;
 }
 
 function renderLiveImages() {
     els.liveImages.innerHTML = '';
-    for (const d of state.live.displays) ensureLiveImage(d.index);
+    for (const d of state.live.displays) {
+        const entry = state.live.frames.get(d.index);
+        if (entry) els.liveImages.appendChild(entry.img);
+    }
 }
 
 function revokeLiveFrames() {
@@ -2744,6 +2746,17 @@ function liveSelectedSet() {
     return new Set(liveConfig().display_indices);
 }
 
+function pruneRemovedLiveDisplays(keep) {
+    for (const [index, entry] of [...state.live.frames.entries()]) {
+        if (keep.has(index)) continue;
+        if (entry.url && entry.url.startsWith('blob:')) {
+            try { URL.revokeObjectURL(entry.url); } catch (e) { console.error(e); }
+        }
+        if (entry.img && entry.img.remove) entry.img.remove();
+        state.live.frames.delete(index);
+    }
+}
+
 function syncLiveSelection() {
     const keep = liveSelectedSet();
     if (!keep) return;
@@ -2758,6 +2771,7 @@ function syncLiveSelection() {
     for (const index of keep) {
         if (state.live.displays.some(d => d.index === index)) ensureLiveImage(index);
     }
+    renderLiveImages();
 }
 
 function sendLiveUpdate() {
@@ -2778,14 +2792,22 @@ function handleStreamSignal(data) {
 function handleStreamFrame(frame) {
     const h = frame.header || {};
     if (!state.live.active || h.stream_id !== state.live.streamId) return;
-    if (h.seq === 1 && Array.isArray(h.displays)) {
+    if (Array.isArray(h.displays)) {
         state.live.displays = h.displays;
+        const present = new Set(h.displays.map(d => d.index));
+        state.live.checked = new Set([...state.live.checked].filter(i => present.has(i)));
+        pruneRemovedLiveDisplays(present);
+        if ((els.liveDisplayMode.value || 'all') === 'all') {
+            for (const d of state.live.displays) ensureLiveImage(d.index);
+        }
         renderLiveDisplays();
+        syncLiveSelection();
         renderLiveImages();
     }
     const index = typeof h.display_index === 'number' ? h.display_index : 0;
     const keep = liveSelectedSet();
     if (keep && !keep.has(index)) return;
+    if (!state.live.displays.length || !state.live.displays.some(d => d.index === index)) return;
     const entry = ensureLiveImage(index);
     const bytes = frame.image && frame.image.length ? frame.image.length : 0;
     if (!h.unchanged && bytes) {

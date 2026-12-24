@@ -28,11 +28,12 @@ type frameWriter struct {
 	displays []stream.Display
 	write    func([]byte) error
 
-	mu          sync.Mutex
-	pending     map[int]streamPending
-	seq         uint64
-	lastSuccess atomic.Int64
-	wake        chan struct{}
+	mu            sync.Mutex
+	pending       map[int]streamPending
+	displaysDirty bool
+	seq           uint64
+	lastSuccess   atomic.Int64
+	wake          chan struct{}
 }
 
 func newFrameWriter(base ShotHeader, displays []stream.Display, write func([]byte) error) *frameWriter {
@@ -56,6 +57,17 @@ func (w *frameWriter) Submit(f stream.Frame, cfg stream.Config) error {
 	default:
 	}
 	return nil
+}
+
+func (w *frameWriter) SetDisplays(displays []stream.Display) {
+	w.mu.Lock()
+	w.displays = append([]stream.Display(nil), displays...)
+	w.displaysDirty = true
+	w.mu.Unlock()
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (w *frameWriter) pendingCount() int {
@@ -91,17 +103,45 @@ func (w *frameWriter) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-w.wake:
-			for _, p := range w.takePending() {
+			pending := w.takePending()
+			if len(pending) == 0 {
+				w.mu.Lock()
+				dirty := w.displaysDirty
+				displays := append([]stream.Display(nil), w.displays...)
+				if dirty {
+					w.displaysDirty = false
+				}
+				w.mu.Unlock()
+				if dirty {
+					h := w.base
+					h.Seq = w.nextSeq()
+					h.Displays = displays
+					h.Unchanged = true
+					if err := w.write(EncodeShotFrame(h, nil)); err != nil {
+						return err
+					}
+					w.lastSuccess.Store(time.Now().UnixNano())
+				}
+				continue
+			}
+			for _, p := range pending {
 				if p.cfg.StreamID == "" {
 					p.cfg = stream.NormalizeConfig(p.cfg)
 				}
+				w.mu.Lock()
+				dirty := w.displaysDirty
+				displays := append([]stream.Display(nil), w.displays...)
+				if dirty {
+					w.displaysDirty = false
+				}
+				w.mu.Unlock()
 				h := w.base
 				h.Seq = w.nextSeq()
 				h.DisplayIndex = p.frame.DisplayIndex
 				h.DisplayBounds = p.frame.Bounds
 				h.Displays = nil
-				if h.Seq == 1 {
-					h.Displays = w.displays
+				if h.Seq == 1 || dirty {
+					h.Displays = displays
 				}
 				h.Unchanged = p.frame.Unchanged
 				var raw []byte
@@ -168,6 +208,18 @@ func streamConfigFromArgs(args []string) stream.Config {
 		}
 	}
 	return stream.NormalizeConfig(cfg)
+}
+
+func sameStreamDisplays(a, b []stream.Display) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Index != b[i].Index || a[i].Bounds != b[i].Bounds {
+			return false
+		}
+	}
+	return true
 }
 
 type streamControl struct {
@@ -239,6 +291,15 @@ func runStreamHelperSession(cfg stream.Config) error {
 	}
 	w := newFrameWriter(ShotHeader{StreamID: cfg.StreamID, MachineID: machineID, Hostname: hostname, Username: username}, displays, writeBinary)
 	runner := stream.NewRunner(cfg, displays, capture, w.Submit, time.Now)
+	refreshDisplays := func() {
+		next, err := listStreamDisplays()
+		if err != nil || sameStreamDisplays(displays, next) {
+			return
+		}
+		displays = next
+		runner.SetDisplays(next)
+		w.SetDisplays(next)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -285,6 +346,8 @@ func runStreamHelperSession(cfg stream.Config) error {
 
 	watchdog := time.NewTicker(time.Second)
 	defer watchdog.Stop()
+	displaysTicker := time.NewTicker(2 * time.Second)
+	defer displaysTicker.Stop()
 	var stopErr error
 	for {
 		select {
@@ -303,6 +366,7 @@ func runStreamHelperSession(cfg stream.Config) error {
 				stopErr = nil
 				goto done
 			case "stream_update":
+				refreshDisplays()
 				next := stream.NormalizeConfig(stream.Config{
 					StreamID: cfg.StreamID, DisplayIndices: c.DisplayIndices,
 					MaxSide: c.MaxSide, FPS: c.FPS, Quality: c.Quality,
@@ -322,6 +386,8 @@ func runStreamHelperSession(cfg stream.Config) error {
 				stopErr = err
 			}
 			goto done
+		case <-displaysTicker.C:
+			refreshDisplays()
 		case <-watchdog.C:
 			if time.Since(w.LastSuccess()) > stream.DefaultIdleTimeout {
 				stopErr = stream.ErrIdle
