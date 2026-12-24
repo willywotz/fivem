@@ -388,9 +388,16 @@ button { cursor: pointer; }
 
 .live-panel[hidden], .live-display-list[hidden] { display: none; }
 .live-panel {
-    margin: 0 20px 10px; padding: 10px 12px; border: 1px solid var(--border);
-    border-radius: var(--radius-sm); background: var(--panel); display: flex; flex-direction: column; gap: 8px;
+    position: fixed; inset: 0; z-index: 100; margin: 0; padding: 20px;
+    background: rgba(2, 6, 23, 0.78); display: flex; align-items: center; justify-content: center;
 }
+.live-dialog {
+    width: min(1100px, 100%); max-height: calc(100dvh - 40px); overflow: auto;
+    padding: 14px; border: 1px solid var(--border); border-radius: var(--radius);
+    background: var(--panel); display: flex; flex-direction: column; gap: 10px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+.live-dialog h2 { margin: 0; font-size: 14px; font-weight: 700; }
 .live-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
 .live-head select {
     min-height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--border);
@@ -402,7 +409,8 @@ button { cursor: pointer; }
 .live-images { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 .live-images img { display: block; width: 100%; height: auto; border-radius: var(--radius-sm); border: 1px solid var(--border); }
 @media (max-width: 1024px) {
-    .live-panel { margin: 0 12px 10px; }
+    .live-panel { padding: 10px; }
+    .live-dialog { max-height: calc(100dvh - 20px); }
 }
 @media (max-width: 1024px) {
     .app { grid-template-columns: 1fr; height: auto; min-height: 100dvh; }
@@ -463,9 +471,10 @@ button { cursor: pointer; }
             <div id="machineTelemetry" class="telemetry" aria-label="Machine status report"></div>
         </header>
 
-        <section id="livePanel" class="live-panel" aria-label="Live view" hidden>
+        <section id="livePanel" class="live-panel" role="dialog" aria-modal="true" aria-labelledby="liveTitle" hidden>
+            <div class="live-dialog">
             <div class="live-head">
-                <strong>Live view</strong>
+                <h2 id="liveTitle">Live view</h2>
                 <select id="liveDisplayMode" aria-label="Display selection">
                     <option value="all" selected>All displays</option>
                     <option value="single">Single display</option>
@@ -491,6 +500,7 @@ button { cursor: pointer; }
             </div>
             <div id="liveStatus" class="live-status" role="status" aria-live="polite">Waiting for frame...</div>
             <div id="liveImages" class="live-images"></div>
+            </div>
         </section>
 
         <section id="conversation" class="conversation" aria-label="Conversation" role="log" aria-live="polite" aria-relevant="additions" tabindex="0">
@@ -2685,9 +2695,12 @@ function updateLiveStatus() {
 }
 
 function showLivePanel(show) {
+    const wasHidden = els.livePanel.hidden;
     els.livePanel.hidden = !show;
     els.liveBtn.textContent = state.live.enabled ? 'Stop' : 'Live';
     els.liveBtn.setAttribute('aria-pressed', state.live.enabled ? 'true' : 'false');
+    if (show && wasHidden && els.liveStopBtn.focus) els.liveStopBtn.focus();
+    if (!show && !wasHidden && els.liveBtn.focus) els.liveBtn.focus();
 }
 
 function startLive() {
@@ -2850,6 +2863,9 @@ els.liveBtn.addEventListener('click', function () {
     else startLive();
 });
 els.liveStopBtn.addEventListener('click', function () { stopLive('user', true, ''); });
+els.livePanel.addEventListener('click', function (event) {
+    if (event.target === els.livePanel) stopLive('user', true, '');
+});
 els.liveSize.addEventListener('change', sendLiveUpdate);
 els.liveRate.addEventListener('change', sendLiveUpdate);
 els.liveQuality.addEventListener('change', sendLiveUpdate);
@@ -2916,6 +2932,29 @@ function cleanupOnUnload() {
 }
 window.addEventListener('beforeunload', cleanupOnUnload);
 window.addEventListener('unload', cleanupOnUnload);
+document.addEventListener('keydown', function (event) {
+    if (els.livePanel.hidden) return;
+    if (event.key === 'Escape') {
+        if (event.preventDefault) event.preventDefault();
+        if (event.stopPropagation) event.stopPropagation();
+        stopLive('user', true, '');
+        return;
+    }
+    if (event.key !== 'Tab') return;
+    const focusables = [...els.livePanel.querySelectorAll('button,select,input')]
+        .filter(node => !node.disabled && !node.hidden);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const target = event.target || document.activeElement;
+    if (event.shiftKey && target === first) {
+        if (event.preventDefault) event.preventDefault();
+        last.focus();
+    } else if (!event.shiftKey && target === last) {
+        if (event.preventDefault) event.preventDefault();
+        first.focus();
+    }
+}, true);
 document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'hidden') {
         if (state.live.active) stopLive('hidden', false, '');

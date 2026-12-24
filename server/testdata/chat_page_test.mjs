@@ -224,6 +224,7 @@ assert.ok(html.includes('href="/wall"'), 'link to thumbnail wall page');
 assert.ok(html.includes('3 Thumbnail wall'), 'page 3 nav label');
 assert.ok(html.includes('id="livePanel"') && html.includes('id="liveBtn"'), 'live panel and button exist');
 assert.ok(html.includes('.live-panel[hidden]'), 'hidden rule overrides panel display');
+assert.ok(html.includes('role="dialog"') && html.includes('aria-modal="true"') && html.includes('live-dialog'), 'live view uses modal dialog');
 assert.ok(html.includes('flex: 1 0 100%'), 'telemetry info row uses full width');
 assert.ok(!html.includes('max-height: 240px'), 'source list has no overflow scrollbar');
 assert.ok(!html.includes('Active sessions'), 'active sessions zone removed');
@@ -583,6 +584,15 @@ const preDisplayErrId = jsonSent('stream_start').pop().stream_id;
 socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: preDisplayErrId, seq: 1, display_index: 0, final: true, error: 'capture failed' })) });
 assert.ok($('liveStatus').textContent.includes('Stream stopped: capture failed'), 'error before display list is shown');
 assert.equal(env.context.__state.live.enabled, false, 'live off after pre-display error');
+
+// Escape closes the live modal.
+$('liveBtn').click();
+const escId = jsonSent('stream_start').pop().stream_id;
+assert.ok(escId);
+for (const fn of env.documentListeners.keydown || []) fn({ key: 'Escape' });
+assert.equal(jsonSent('stream_stop').pop().message, 'user', 'escape stops live');
+assert.equal($('livePanel').hidden, true, 'escape hides live modal');
+assert.equal(env.context.__state.live.enabled, false, 'escape turns live off');
 
 // Machine switch turns Live off.
 $('liveBtn').click();
