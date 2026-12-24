@@ -385,6 +385,25 @@ button { cursor: pointer; }
 .ops-btn:hover:not(:disabled) { background: var(--muted); }
 .ops-btn:disabled { color: var(--text-muted); cursor: not-allowed; }
 
+
+.live-panel[hidden], .live-display-list[hidden] { display: none; }
+.live-panel {
+    margin: 0 20px 10px; padding: 10px 12px; border: 1px solid var(--border);
+    border-radius: var(--radius-sm); background: var(--panel); display: flex; flex-direction: column; gap: 8px;
+}
+.live-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+.live-head select {
+    min-height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--card); color: var(--text); font-size: 12px;
+}
+.live-display-list { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--text-muted); }
+.live-display-list label { display: inline-flex; align-items: center; gap: 4px; }
+.live-status { font-size: 12px; color: var(--text-muted); }
+.live-images { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.live-images img { display: block; width: 100%; height: auto; border-radius: var(--radius-sm); border: 1px solid var(--border); }
+@media (max-width: 1024px) {
+    .live-panel { margin: 0 12px 10px; }
+}
 @media (max-width: 1024px) {
     .app { grid-template-columns: 1fr; height: auto; min-height: 100dvh; }
     .sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
@@ -444,6 +463,36 @@ button { cursor: pointer; }
             <div id="machineTelemetry" class="telemetry" aria-label="Machine status report"></div>
         </header>
 
+        <section id="livePanel" class="live-panel" aria-label="Live view" hidden>
+            <div class="live-head">
+                <strong>Live view</strong>
+                <select id="liveDisplayMode" aria-label="Display selection">
+                    <option value="all" selected>All displays</option>
+                    <option value="single">Single display</option>
+                    <option value="multi">Multiple displays</option>
+                </select>
+                <div id="liveDisplayList" class="live-display-list" hidden></div>
+                <select id="liveSize" aria-label="Frame size">
+                    <option value="360" selected>360 px</option>
+                    <option value="480">480 px</option>
+                    <option value="640">640 px</option>
+                    <option value="960">960 px</option>
+                </select>
+                <select id="liveRate" aria-label="Frame rate">
+                    <option value="1">1 fps</option>
+                    <option value="2" selected>2 fps</option>
+                    <option value="5">5 fps</option>
+                    <option value="10">10 fps</option>
+                    <option value="15">15 fps</option>
+                    <option value="30">30 fps</option>
+                </select>
+                <select id="liveQuality" aria-label="Quality"></select>
+                <button id="liveStopBtn" class="ghost-btn" type="button">Stop</button>
+            </div>
+            <div id="liveStatus" class="live-status" role="status" aria-live="polite">Waiting for frame...</div>
+            <div id="liveImages" class="live-images"></div>
+        </section>
+
         <section id="conversation" class="conversation" aria-label="Conversation" role="log" aria-live="polite" aria-relevant="additions" tabindex="0">
             <div id="messages" class="messages"></div>
         </section>
@@ -453,6 +502,7 @@ button { cursor: pointer; }
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
                 Take screenshot
             </button>
+            <button id="liveBtn" class="cmd-btn" type="button" aria-pressed="false" disabled>Live</button>
             <label class="lowbw-toggle"><input id="lowBandwidth" type="checkbox"> Low bandwidth</label>
             <div class="shell-box">
                 <label class="sr-only" for="shellInput">Shell command</label>
@@ -549,6 +599,16 @@ const els = {
     conversation: document.getElementById('conversation'),
     messages: document.getElementById('messages'),
     screenshotBtn: document.getElementById('screenshotBtn'),
+    liveBtn: document.getElementById('liveBtn'),
+    livePanel: document.getElementById('livePanel'),
+    liveDisplayMode: document.getElementById('liveDisplayMode'),
+    liveDisplayList: document.getElementById('liveDisplayList'),
+    liveSize: document.getElementById('liveSize'),
+    liveRate: document.getElementById('liveRate'),
+    liveQuality: document.getElementById('liveQuality'),
+    liveStopBtn: document.getElementById('liveStopBtn'),
+    liveStatus: document.getElementById('liveStatus'),
+    liveImages: document.getElementById('liveImages'),
     lowBandwidth: document.getElementById('lowBandwidth'),
     shellInput: document.getElementById('shellInput'),
     shellBtn: document.getElementById('shellBtn'),
@@ -612,6 +672,7 @@ const state = {
     sessions: [],
     audioUpgrades: new Map(),
     shotAttempts: new Map(),
+    live: { enabled: false, active: false, streamId: '', machineId: '', displays: [], frames: new Map(), checked: new Set(), stats: [], lastFrameAt: 0 },
     transfers: new Map(),
     term: { id: '', machineId: '', open: false },
     pendingOps: new Map(),
@@ -995,6 +1056,7 @@ function applyDraft() {
 
 function selectMachine(id) {
     const changed = state.selectedId !== id;
+    if (changed && (state.live.enabled || state.live.active)) stopLive('machine', true, '');
     if (state.selectedId) state.drafts.set(state.selectedId, els.messageInput.value);
     state.selectedId = id;
     try { window.localStorage.setItem(LS_SELECTED, id); } catch (e) { console.error(e); }
@@ -1107,6 +1169,10 @@ function updateControls() {
     const canUseMachine = !!(m && m.online);
 
     els.screenshotBtn.disabled = !(open && canUseMachine);
+    els.liveBtn.disabled = !(open && canUseMachine);
+    if (state.live.active && !canUseMachine) {
+        stopLive('offline', true, 'Machine offline');
+    }
     els.shellBtn.disabled = !(open && canUseMachine);
     els.shellInput.disabled = !canUseMachine;
     els.shellInput.placeholder = canUseMachine ? 'Shell command (administrator)' : 'Shell command';
@@ -1194,12 +1260,16 @@ function connectWebSocket() {
         }, 5000);
         ws.send(JSON.stringify({ action: 'audio_list' }));
         loadStatus();
+        if (state.live.enabled && document.visibilityState !== 'hidden') startLive();
     };
 
     ws.onmessage = function (event) {
         if (event.data === 'pong') return;
         if (typeof event.data !== 'string') {
-            handleRelayShotFrame(event.data);
+            const frame = parseShotFrame(event.data);
+            if (!frame) return;
+            if (frame.header.stream_id) handleStreamFrame(frame);
+            else handleRelayShotFrame(event.data);
             return;
         }
         try {
@@ -1239,6 +1309,10 @@ function connectWebSocket() {
             }
             if (typeof data.action === 'string' && data.action.startsWith('audio_')) {
                 handleAudioMessage(data);
+                return;
+            }
+            if (data.action === 'stream_stop' || data.action === 'stream_error') {
+                handleStreamSignal(data);
                 return;
             }
             if (typeof data.action === 'string' && data.action.startsWith('shot_')) {
@@ -1303,6 +1377,7 @@ function connectWebSocket() {
         if (state.pingTimer) { clearInterval(state.pingTimer); state.pingTimer = null; }
         stopAllAudio(false);
         stopShotAttempts();
+        pauseLiveForDisconnect();
         state.term.open = false;
         const reason = event.reason || 'No reason provided';
         addRow({ machine_id: '', kind: 'system', text: `Disconnected from WebSocket: code ${event.code}, reason: ${reason}` });
@@ -2504,11 +2579,250 @@ async function listenSource(machine, source) {
     }
 }
 
+/* ---------- live stream ---------- */
+
+function liveNum(id, fallback) {
+    const n = parseInt(els[id].value, 10);
+    return Number.isFinite(n) ? n : fallback;
+}
+
+function liveConfig() {
+    const mode = els.liveDisplayMode.value || 'all';
+    let indices = [];
+    if (mode === 'single') {
+        const checked = [...state.live.checked].sort((a, b) => a - b);
+        indices = checked.length ? [checked[0]] : (state.live.displays.length ? [state.live.displays[0].index] : []);
+    } else if (mode === 'multi') {
+        indices = [...state.live.checked].sort((a, b) => a - b);
+    }
+    return {
+        display_indices: indices,
+        max_side: liveNum('liveSize', 360),
+        fps: liveNum('liveRate', 2),
+        quality: liveNum('liveQuality', 30),
+    };
+}
+
+function renderLiveDisplays() {
+    const list = els.liveDisplayList;
+    list.innerHTML = '';
+    const mode = els.liveDisplayMode.value || 'all';
+    list.hidden = mode === 'all' || !state.live.displays.length;
+    if (!state.live.displays.length) return;
+    for (const d of state.live.displays) {
+        const label = document.createElement('label');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = String(d.index);
+        cb.setAttribute('data-index', String(d.index));
+        cb.checked = state.live.checked.has(d.index);
+        cb.addEventListener('change', function () {
+            if (mode === 'single') {
+                if (cb.checked) {
+                    state.live.checked.clear();
+                    state.live.checked.add(d.index);
+                } else {
+                    state.live.checked.delete(d.index);
+                }
+                for (const other of list.querySelectorAll('input')) {
+                    other.checked = state.live.checked.has(Number(other.getAttribute('data-index')));
+                }
+            } else if (cb.checked) {
+                state.live.checked.add(d.index);
+            } else {
+                state.live.checked.delete(d.index);
+            }
+            sendLiveUpdate();
+        });
+        label.appendChild(cb);
+        label.appendChild(el('span', '', 'Display ' + d.index));
+        list.appendChild(label);
+    }
+}
+
+function liveAlt(index) {
+    const m = selectedMachine();
+    return 'Live Display ' + index + ' from ' + (m ? shortName(m) : 'machine');
+}
+
+function ensureLiveImage(index) {
+    let entry = state.live.frames.get(index);
+    if (entry) return entry;
+    const img = document.createElement('img');
+    img.className = 'live-img';
+    img.alt = liveAlt(index);
+    entry = { img, url: '', lastAt: 0 };
+    state.live.frames.set(index, entry);
+    els.liveImages.appendChild(img);
+    return entry;
+}
+
+function renderLiveImages() {
+    els.liveImages.innerHTML = '';
+    for (const d of state.live.displays) ensureLiveImage(d.index);
+}
+
+function revokeLiveFrames() {
+    for (const entry of state.live.frames.values()) {
+        if (entry.url && entry.url.startsWith('blob:')) {
+            try { URL.revokeObjectURL(entry.url); } catch (e) { console.error(e); }
+        }
+    }
+    state.live.frames.clear();
+    els.liveImages.innerHTML = '';
+}
+
+function updateLiveStatus() {
+    const now = Date.now();
+    state.live.stats = state.live.stats.filter(s => now - s.t <= 1000);
+    const bytes = state.live.stats.reduce((sum, s) => sum + s.bytes, 0);
+    const age = state.live.lastFrameAt ? Math.max(0, (now - state.live.lastFrameAt) / 1000) : 0;
+    els.liveStatus.textContent = state.live.stats.length.toFixed(1) + ' fps  ' +
+        (bytes / 1024).toFixed(1) + ' KB/s  last frame ' + age.toFixed(1) + 's';
+}
+
+function showLivePanel(show) {
+    els.livePanel.hidden = !show;
+    els.liveBtn.textContent = state.live.enabled ? 'Stop' : 'Live';
+    els.liveBtn.setAttribute('aria-pressed', state.live.enabled ? 'true' : 'false');
+}
+
+function startLive() {
+    const m = selectedMachine();
+    if (!m || !m.online || !wsOpen()) return;
+    revokeLiveFrames();
+    state.live.enabled = true;
+    state.live.active = true;
+    state.live.streamId = newShotId();
+    state.live.machineId = m.machine_id;
+    state.live.displays = [];
+    state.live.stats = [];
+    state.live.lastFrameAt = 0;
+    els.liveStatus.textContent = 'Waiting for frame...';
+    renderLiveDisplays();
+    showLivePanel(true);
+    wsSend({ action: 'stream_start', machine_id: m.machine_id, stream_id: state.live.streamId, ...liveConfig() });
+}
+
+function stopLive(reason, disable, message) {
+    const wasActive = state.live.active;
+    if (wasActive && wsOpen() && (reason === 'user' || reason === 'hidden' || reason === 'machine')) {
+        wsSend({ action: 'stream_stop', stream_id: state.live.streamId, message: reason });
+    }
+    revokeLiveFrames();
+    state.live.displays = [];
+    state.live.active = false;
+    state.live.stats = [];
+    if (disable) {
+        state.live.enabled = false;
+        state.live.checked = new Set();
+    }
+    if (message) {
+        els.liveStatus.textContent = message;
+        els.livePanel.hidden = false;
+        els.liveBtn.textContent = 'Live';
+        els.liveBtn.setAttribute('aria-pressed', 'false');
+    } else if (disable) {
+        els.livePanel.hidden = true;
+        els.liveBtn.textContent = 'Live';
+        els.liveBtn.setAttribute('aria-pressed', 'false');
+    } else {
+        els.livePanel.hidden = !state.live.enabled;
+        els.liveBtn.textContent = state.live.enabled ? 'Stop' : 'Live';
+    }
+}
+
+function pauseLiveForDisconnect() {
+    if (!state.live.active) return;
+    revokeLiveFrames();
+    state.live.active = false;
+    els.liveStatus.textContent = 'Disconnected';
+}
+
+function liveSelectedSet() {
+    if ((els.liveDisplayMode.value || 'all') === 'all') return null;
+    return new Set(liveConfig().display_indices);
+}
+
+function syncLiveSelection() {
+    const keep = liveSelectedSet();
+    if (!keep) return;
+    for (const [index, entry] of [...state.live.frames.entries()]) {
+        if (keep.has(index)) continue;
+        if (entry.url && entry.url.startsWith('blob:')) {
+            try { URL.revokeObjectURL(entry.url); } catch (e) { console.error(e); }
+        }
+        if (entry.img && entry.img.remove) entry.img.remove();
+        state.live.frames.delete(index);
+    }
+    for (const index of keep) {
+        if (state.live.displays.some(d => d.index === index)) ensureLiveImage(index);
+    }
+}
+
+function sendLiveUpdate() {
+    if (!state.live.active || !wsOpen()) return;
+    syncLiveSelection();
+    wsSend({ action: 'stream_update', stream_id: state.live.streamId, ...liveConfig() });
+}
+
+function handleStreamSignal(data) {
+    if (!state.live.active || data.stream_id !== state.live.streamId) return;
+    let msg = 'Stream stopped';
+    if (data.action === 'stream_error') msg = 'Stream stopped: ' + (data.message || 'error');
+    else if (data.message === 'replaced') msg = 'Replaced by another viewer';
+    else if (data.message) msg = 'Stream stopped: ' + data.message;
+    stopLive('remote', true, msg);
+}
+
+function handleStreamFrame(frame) {
+    const h = frame.header || {};
+    if (!state.live.active || h.stream_id !== state.live.streamId) return;
+    if (h.seq === 1 && Array.isArray(h.displays)) {
+        state.live.displays = h.displays;
+        renderLiveDisplays();
+        renderLiveImages();
+    }
+    const index = typeof h.display_index === 'number' ? h.display_index : 0;
+    const keep = liveSelectedSet();
+    if (keep && !keep.has(index)) return;
+    const entry = ensureLiveImage(index);
+    const bytes = frame.image && frame.image.length ? frame.image.length : 0;
+    if (!h.unchanged && bytes) {
+        const url = URL.createObjectURL(new Blob([frame.image], { type: 'image/webp' }));
+        if (entry.url && entry.url.startsWith('blob:')) {
+            try { URL.revokeObjectURL(entry.url); } catch (e) { console.error(e); }
+        }
+        entry.url = url;
+        entry.img.src = url;
+    }
+    const now = Date.now();
+    entry.lastAt = now;
+    state.live.lastFrameAt = now;
+    state.live.stats.push({ t: now, bytes });
+    updateLiveStatus();
+    if (h.error && h.final) {
+        stopLive('remote', true, 'Stream stopped: ' + h.error);
+    }
+}
+
 /* ---------- events ---------- */
 
 els.search.addEventListener('input', renderMachines);
 els.closeBtn.addEventListener('click', () => closeConnection(1000, 'User initiated close'));
 els.screenshotBtn.addEventListener('click', takeScreenshot);
+els.liveBtn.addEventListener('click', function () {
+    if (state.live.enabled) stopLive('user', true, '');
+    else startLive();
+});
+els.liveStopBtn.addEventListener('click', function () { stopLive('user', true, ''); });
+els.liveSize.addEventListener('change', sendLiveUpdate);
+els.liveRate.addEventListener('change', sendLiveUpdate);
+els.liveQuality.addEventListener('change', sendLiveUpdate);
+els.liveDisplayMode.addEventListener('change', function () {
+    renderLiveDisplays();
+    sendLiveUpdate();
+});
 els.shellBtn.addEventListener('click', runShell);
 els.shellInput.addEventListener('keydown', function (event) {
     if (event.key === 'Enter' && !event.isComposing) {
@@ -2561,13 +2875,36 @@ els.termInput.addEventListener('keydown', function (event) {
 els.taskRefreshBtn.addEventListener('click', refreshTasks);
 els.serviceRefreshBtn.addEventListener('click', refreshServices);
 function cleanupOnUnload() {
+    if (state.live.active) stopLive('user', true, '');
     stopAllAudio(true);
     if (state.term.open && state.term.id) closeTerminal();
 }
 window.addEventListener('beforeunload', cleanupOnUnload);
 window.addEventListener('unload', cleanupOnUnload);
+document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') {
+        if (state.live.active) stopLive('hidden', false, '');
+        return;
+    }
+    if (document.visibilityState === 'visible' && state.live.enabled && !state.live.active) startLive();
+});
 
 /* ---------- start ---------- */
+
+for (let q = 1; q <= 100; q++) {
+    const opt = document.createElement('option');
+    opt.value = String(q);
+    opt.textContent = String(q);
+    els.liveQuality.appendChild(opt);
+}
+if (!els.liveQuality.value) els.liveQuality.value = '30';
+if (!els.liveSize.value) els.liveSize.value = '360';
+if (!els.liveRate.value) els.liveRate.value = '2';
+if (!els.liveDisplayMode.value) els.liveDisplayMode.value = 'all';
+els.livePanel.hidden = true;
+window.setInterval(function () {
+    if (state.live.active) updateLiveStatus();
+}, 1000);
 
 applyDraft();
 renderMachines();

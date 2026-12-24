@@ -64,6 +64,9 @@ func main() {
 		case "-screenshot":
 			forceTakeScreenshot()
 			return
+		case "-stream":
+			runStreamHelper()
+			return
 		case "-audio":
 			runAudioHelper()
 			return

@@ -29,6 +29,7 @@ class El {
     this.listeners = {};
     this.style = {};
     this.value = '';
+    this.checked = false;
     this.disabled = false;
     this.hidden = false;
     this.scrollTop = 0;
@@ -114,7 +115,10 @@ class Fragment extends El {
 
 function makeEnv(search = '') {
   const byId = new Map();
+  const documentListeners = {};
   const document = {
+    visibilityState: 'visible',
+    addEventListener(type, fn) { (documentListeners[type] ||= []).push(fn); },
     getElementById(id) {
       if (!byId.has(id)) {
         const e = new El('div');
@@ -171,6 +175,8 @@ function makeEnv(search = '') {
     }
     return { ok: false, json: async () => ({}) };
   };
+  const blobUrls = [];
+  const revoked = [];
   const timers = [];
   const windowObj = {
     localStorage,
@@ -188,7 +194,10 @@ function makeEnv(search = '') {
     location: windowObj.location,
     localStorage,
     crypto: globalThis.crypto,
-    URL: { createObjectURL: () => 'blob:fake-' + Math.random().toString(16).slice(2), revokeObjectURL: () => {} },
+    URL: {
+      createObjectURL: () => { const u = 'blob:live-' + (blobUrls.length + 1); blobUrls.push(u); return u; },
+      revokeObjectURL: u => { revoked.push(u); },
+    },
     Blob: globalThis.Blob,
     atob: globalThis.atob,
     btoa: globalThis.btoa,
@@ -204,7 +213,7 @@ function makeEnv(search = '') {
     clearTimeout: () => {},
   };
   context.globalThis = context;
-  return { byId, document, localStorage, sent, sockets, fetchCalls, context, windowObj, timers, windowListeners };
+  return { byId, document, documentListeners, localStorage, sent, sockets, fetchCalls, context, windowObj, timers, windowListeners, blobUrls, revoked };
 }
 
 const html = fs.readFileSync(new URL('../static/index.html', import.meta.url), 'utf8');
@@ -213,6 +222,8 @@ assert.ok(html.includes('href="/audio"'), 'link to global audio source page');
 assert.ok(html.includes('1 Global chat'), 'page 1 nav label');
 assert.ok(html.includes('href="/wall"'), 'link to thumbnail wall page');
 assert.ok(html.includes('3 Thumbnail wall'), 'page 3 nav label');
+assert.ok(html.includes('id="livePanel"') && html.includes('id="liveBtn"'), 'live panel and button exist');
+assert.ok(html.includes('.live-panel[hidden]'), 'hidden rule overrides panel display');
 assert.ok(html.includes('flex: 1 0 100%'), 'telemetry info row uses full width');
 assert.ok(!html.includes('max-height: 240px'), 'source list has no overflow scrollbar');
 assert.ok(!html.includes('Active sessions'), 'active sessions zone removed');
@@ -411,6 +422,137 @@ sendJSON({
   data: [{ display_index: 0, display_bounds: { x: 0, y: 0, w: 1920, h: 1080 }, image: 'data:image/jpeg;base64,/9j/4AAQ' }],
 });
 assert.equal(shotCards().length, 2, 'legacy screenshot row rendered');
+
+// Live stream: start with defaults, frames, updates, display modes, stop, visibility, error.
+assert.equal($('livePanel').hidden, true, 'live panel hidden by default');
+$('liveSize').value = '360';
+$('liveRate').value = '2';
+$('liveQuality').value = '30';
+$('liveDisplayMode').value = 'all';
+$('liveBtn').click();
+assert.equal($('livePanel').hidden, false, 'live panel shown');
+assert.equal($('liveBtn').textContent, 'Stop', 'live button text toggles');
+const liveStart = jsonSent('stream_start').pop();
+assert.ok(liveStart, 'stream_start sent');
+assert.equal(liveStart.machine_id, 'm1');
+assert.equal(liveStart.max_side, 360);
+assert.equal(liveStart.fps, 2);
+assert.equal(liveStart.quality, 30);
+assert.deepEqual(liveStart.display_indices, []);
+const liveId = liveStart.stream_id;
+const liveFrameBytes = (header, imageBytes = []) => shotFrameBytes(header, imageBytes);
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({
+  stream_id: liveId, seq: 1, display_index: 0,
+  displays: [{ index: 0, bounds: { Min: { X: 0, Y: 0 }, Max: { X: 1920, Y: 1080 } } },
+             { index: 1, bounds: { Min: { X: 1920, Y: 0 }, Max: { X: 3200, Y: 720 } } }],
+}, new Uint8Array([1, 2]))) });
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: liveId, seq: 2, display_index: 1 }, new Uint8Array([3, 4]))) });
+const liveImgs = () => $('liveImages').querySelectorAll('img');
+assert.equal(liveImgs().length, 2, 'one image per display');
+assert.ok(liveImgs().every(i => i.src && i.src.startsWith('blob:')), 'both displays have blob images');
+assert.equal(env.context.__state.live.displays.length, 2, 'display list stored');
+assert.equal($('liveDisplayList').querySelectorAll('input').length, 2, 'display checkboxes rendered');
+const firstLiveSrc = liveImgs()[0].src;
+const secondLiveSrc = liveImgs()[1].src;
+const revokedBefore = env.revoked.length;
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: liveId, seq: 3, display_index: 0 }, new Uint8Array([5, 6]))) });
+assert.notEqual(liveImgs()[0].src, firstLiveSrc, 'display 0 image replaced');
+assert.equal(env.revoked.length, revokedBefore + 1, 'old blob URL revoked');
+assert.equal(liveImgs()[1].src, secondLiveSrc, 'display 1 image unchanged');
+const blobCount = env.blobUrls.length;
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: liveId, seq: 4, display_index: 0, unchanged: true })) });
+assert.equal(env.blobUrls.length, blobCount, 'heartbeat creates no blob');
+// A stale stream id is ignored.
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: 'stale-id', seq: 1, display_index: 0 }, new Uint8Array([9]))) });
+assert.equal(env.blobUrls.length, blobCount, 'stale frame creates no blob');
+
+$('liveSize').value = '640';
+$('liveSize').dispatch('change');
+let up = jsonSent('stream_update').pop();
+assert.equal(up.max_side, 640);
+assert.equal(up.fps, 2);
+assert.equal(up.quality, 30);
+$('liveRate').value = '15';
+$('liveRate').dispatch('change');
+$('liveQuality').value = '80';
+$('liveQuality').dispatch('change');
+up = jsonSent('stream_update').pop();
+assert.equal(up.max_side, 640);
+assert.equal(up.fps, 15);
+assert.equal(up.quality, 80);
+
+$('liveDisplayMode').value = 'single';
+$('liveDisplayMode').dispatch('change');
+let checks = $('liveDisplayList').querySelectorAll('input');
+const check1 = checks.find(c => c.getAttribute('data-index') === '1');
+assert.ok(check1, 'display 1 checkbox');
+check1.checked = true;
+check1.dispatch('change');
+up = jsonSent('stream_update').pop();
+assert.deepEqual(up.display_indices, [1], 'single display update');
+assert.equal(liveImgs().length, 1, 'deselected display image removed');
+assert.ok(liveImgs()[0].alt.includes('Display 1'), 'only selected display image remains');
+$('liveDisplayMode').value = 'multi';
+$('liveDisplayMode').dispatch('change');
+checks = $('liveDisplayList').querySelectorAll('input');
+for (const c of checks) {
+  c.checked = true;
+  c.dispatch('change');
+}
+up = jsonSent('stream_update').pop();
+assert.deepEqual(up.display_indices, [0, 1], 'multi display update');
+
+sendJSON({ action: 'stream_stop', stream_id: liveId, message: 'replaced' });
+assert.equal($('livePanel').hidden, false, 'replaced message keeps panel visible');
+assert.ok($('liveStatus').textContent.includes('Replaced by another viewer'), 'replaced status');
+assert.equal($('liveBtn').textContent, 'Live', 'live off after replace');
+assert.equal(liveImgs().length, 0, 'live images cleared');
+
+const liveStartsBefore = jsonSent('stream_start').length;
+$('liveBtn').click();
+const liveId2 = jsonSent('stream_start').pop().stream_id;
+assert.notEqual(liveId2, liveId, 'new stream id on restart');
+env.document.visibilityState = 'hidden';
+for (const fn of env.documentListeners.visibilitychange || []) fn();
+const hiddenStop = jsonSent('stream_stop').pop();
+assert.equal(hiddenStop.message, 'hidden', 'hidden sends stop');
+assert.equal(env.context.__state.live.active, false, 'inactive while hidden');
+const startsWhileHidden = jsonSent('stream_start').length;
+socket.onopen();
+assert.equal(jsonSent('stream_start').length, startsWhileHidden, 'onopen while hidden does not restart live');
+env.document.visibilityState = 'visible';
+for (const fn of env.documentListeners.visibilitychange || []) fn();
+const liveId3 = jsonSent('stream_start').pop().stream_id;
+assert.equal(jsonSent('stream_start').length, liveStartsBefore + 2, 'visible restarts stream');
+assert.notEqual(liveId3, liveId2, 'new stream id after visible');
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({
+  stream_id: liveId3, seq: 1, display_index: 0,
+  displays: [{ index: 0, bounds: {} }, { index: 1, bounds: {} }],
+}, new Uint8Array([1]))) });
+checks = $('liveDisplayList').querySelectorAll('input');
+for (const c of checks) {
+  c.checked = true;
+  c.dispatch('change');
+}
+env.document.visibilityState = 'hidden';
+for (const fn of env.documentListeners.visibilitychange || []) fn();
+env.document.visibilityState = 'visible';
+for (const fn of env.documentListeners.visibilitychange || []) fn();
+const resumed = jsonSent('stream_start').pop();
+assert.deepEqual(resumed.display_indices, [0, 1], 'display selection kept on resume');
+sendJSON({ action: 'stream_error', stream_id: resumed.stream_id, message: 'helper failed' });
+assert.ok($('liveStatus').textContent.includes('Stream stopped: helper failed'), 'error status');
+assert.equal($('liveBtn').textContent, 'Live', 'live off after error');
+
+// Machine switch turns Live off.
+$('liveBtn').click();
+const liveId4 = jsonSent('stream_start').pop().stream_id;
+assert.ok(liveId4);
+findMachineButton('bob@host-b').click();
+assert.equal(jsonSent('stream_stop').pop().message, 'machine', 'machine switch stops live');
+assert.equal(env.context.__state.live.enabled, false, 'live disabled on machine switch');
+assert.equal($('livePanel').hidden, true, 'panel hidden after machine switch');
+findMachineButton('alice@host-a').click();
 
 // Shell command sends as raw text and shows the administrator output.
 $('shellInput').value = 'whoami /groups';

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/gen2brain/webp"
+	"github.com/willywotz/fivem/internal/stream"
 	"golang.org/x/image/draw"
 )
 
@@ -71,16 +72,20 @@ func shotOptionsFromArgs(args []string) ShotOptions {
 
 // ShotHeader is the JSON part of every screenshot frame, on the relay and on P2P.
 type ShotHeader struct {
-	ShotID        string          `json:"shot_id"`
-	MachineID     string          `json:"machine_id,omitempty"`
-	Hostname      string          `json:"hostname,omitempty"`
-	Username      string          `json:"username,omitempty"`
-	DisplayIndex  int             `json:"display_index"`
-	DisplayBounds image.Rectangle `json:"display_bounds"`
-	Width         int             `json:"width,omitempty"`
-	Height        int             `json:"height,omitempty"`
-	Error         string          `json:"error,omitempty"`
-	Final         bool            `json:"final,omitempty"`
+	ShotID        string           `json:"shot_id"`
+	MachineID     string           `json:"machine_id,omitempty"`
+	Hostname      string           `json:"hostname,omitempty"`
+	Username      string           `json:"username,omitempty"`
+	DisplayIndex  int              `json:"display_index"`
+	DisplayBounds image.Rectangle  `json:"display_bounds"`
+	Width         int              `json:"width,omitempty"`
+	Height        int              `json:"height,omitempty"`
+	Error         string           `json:"error,omitempty"`
+	Final         bool             `json:"final,omitempty"`
+	StreamID      string           `json:"stream_id,omitempty"`
+	Seq           uint64           `json:"seq,omitempty"`
+	Unchanged     bool             `json:"unchanged,omitempty"`
+	Displays      []stream.Display `json:"displays,omitempty"`
 }
 
 // EncodeShotFrame builds one frame: 2-byte big-endian header length, JSON header, image bytes.
