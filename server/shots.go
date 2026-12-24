@@ -15,15 +15,18 @@ import (
 const shotHeaderPrefix = 2
 
 type shotSignal struct {
-	Action    string          `json:"action"`
-	MachineID string          `json:"machine_id,omitempty"`
-	ShotID    string          `json:"shot_id,omitempty"`
-	MergeID   string          `json:"merge_id,omitempty"`
-	MaxSide   int             `json:"max_side,omitempty"`
-	Quality   int             `json:"quality,omitempty"`
-	SDP       string          `json:"sdp,omitempty"`
-	Candidate json.RawMessage `json:"candidate,omitempty"`
-	Message   string          `json:"message,omitempty"`
+	Action         string          `json:"action"`
+	MachineID      string          `json:"machine_id,omitempty"`
+	ShotID         string          `json:"shot_id,omitempty"`
+	MergeID        string          `json:"merge_id,omitempty"`
+	MaxSide        int             `json:"max_side,omitempty"`
+	Quality        int             `json:"quality,omitempty"`
+	FPS            int             `json:"fps,omitempty"`
+	StreamID       string          `json:"stream_id,omitempty"`
+	DisplayIndices []int           `json:"display_indices,omitempty"`
+	SDP            string          `json:"sdp,omitempty"`
+	Candidate      json.RawMessage `json:"candidate,omitempty"`
+	Message        string          `json:"message,omitempty"`
 }
 
 var (
@@ -69,6 +72,15 @@ func removeWallShotOwnerConn(c *wsConn) {
 		}
 	}
 	wallShotOwnersMu.Unlock()
+}
+
+type streamFrameMeta struct {
+	MachineID    string `json:"machine_id"`
+	ShotID       string `json:"shot_id"`
+	StreamID     string `json:"stream_id"`
+	DisplayIndex int    `json:"display_index"`
+	Seq          uint64 `json:"seq"`
+	Final        bool   `json:"final"`
 }
 
 type shotSession struct {
@@ -202,12 +214,12 @@ func handleShotFrame(c *wsConn, p []byte) {
 	if !ok {
 		return
 	}
-	var meta struct {
-		MachineID string `json:"machine_id"`
-		ShotID    string `json:"shot_id"`
-		Final     bool   `json:"final"`
-	}
+	var meta streamFrameMeta
 	if json.Unmarshal(hdr, &meta) != nil || meta.MachineID == "" {
+		return
+	}
+	if meta.StreamID != "" {
+		streamRelay.RouteFrame(c, meta.StreamID, p)
 		return
 	}
 	wsConnectionsMachineIDMutex.Lock()

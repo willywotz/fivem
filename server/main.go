@@ -44,6 +44,7 @@ var (
 	wsChannel                   = make(chan Message, 100)
 	audioRelay                  = newAudioHub()
 	shotRelay                   = newShotHub()
+	streamRelay                 = newStreamHub()
 )
 
 type Message struct {
@@ -87,6 +88,7 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 		wsConnectionsMutex.Unlock()
 		audioRelay.Disconnect(c)
 		shotRelay.Disconnect(c)
+		streamRelay.Disconnect(c)
 		removeWallShotOwnerConn(c)
 		closeBrowserTermSessions(c)
 		if browser {
@@ -188,8 +190,13 @@ func handleText(c *wsConn, p []byte) {
 		return
 	}
 	var shot shotSignal
-	if err := json.Unmarshal(p, &shot); err == nil && shotRelay.Handle(c, shot) {
-		return
+	if err := json.Unmarshal(p, &shot); err == nil {
+		if strings.HasPrefix(shot.Action, "stream_") && streamRelay.Handle(c, shot) {
+			return
+		}
+		if shotRelay.Handle(c, shot) {
+			return
+		}
 	}
 	if handleToolMessage(c, p) {
 		return
