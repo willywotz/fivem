@@ -512,6 +512,20 @@ assert.equal(env.context.__state.live.displays.length, 2, 'mid-stream display li
 assert.equal($('liveDisplayList').querySelectorAll('input').length, 2, 'mid-stream checkboxes updated');
 assert.equal(liveImgs().length, 1, 'removed display image dropped');
 assert.ok(env.revoked.length > revokedBeforeLayout, 'removed display blob revoked');
+$('liveDisplayMode').value = 'all';
+$('liveDisplayMode').dispatch('change');
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: liveId, seq: 8, display_index: 2 }, new Uint8Array([3]))) });
+assert.equal(liveImgs().length, 2, 'all mode shows frame for newly added display');
+$('liveDisplayMode').value = 'single';
+$('liveDisplayMode').dispatch('change');
+checks = $('liveDisplayList').querySelectorAll('input');
+const check2 = checks.find(c => c.getAttribute('data-index') === '2');
+assert.ok(check2, 'new display checkbox');
+check2.checked = true;
+check2.dispatch('change');
+assert.deepEqual(jsonSent('stream_update').pop().display_indices, [2], 'select new display');
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: liveId, seq: 9, display_index: 0, displays: [{ index: 0, bounds: {} }] }, new Uint8Array([4]))) });
+assert.deepEqual(jsonSent('stream_update').pop().display_indices, [0], 'removed selected display falls back and updates helper');
 
 sendJSON({ action: 'stream_stop', stream_id: liveId, message: 'replaced' });
 assert.equal($('livePanel').hidden, false, 'replaced message keeps panel visible');
@@ -540,6 +554,8 @@ socket.onmessage({ data: toArrayBuffer(liveFrameBytes({
   stream_id: liveId3, seq: 1, display_index: 0,
   displays: [{ index: 0, bounds: {} }, { index: 1, bounds: {} }],
 }, new Uint8Array([1]))) });
+$('liveDisplayMode').value = 'multi';
+$('liveDisplayMode').dispatch('change');
 checks = $('liveDisplayList').querySelectorAll('input');
 for (const c of checks) {
   c.checked = true;

@@ -122,6 +122,7 @@ type Runner struct {
 	tracker        *Tracker
 	pending        *Config
 	pendingRefresh bool
+	displaysGen    uint64
 	lastSuccess    time.Time
 	wake           chan struct{}
 }
@@ -158,6 +159,7 @@ func (r *Runner) SetDisplays(displays []Display) {
 	next := append([]Display(nil), displays...)
 	r.mu.Lock()
 	r.displays = next
+	r.displaysGen++
 	r.tracker.Reset()
 	r.pendingRefresh = true
 	r.mu.Unlock()
@@ -234,6 +236,7 @@ func frameInterval(fps int) time.Duration {
 func (r *Runner) tick(cfg Config, now time.Time) error {
 	c := NormalizeConfig(cfg)
 	r.mu.Lock()
+	gen := r.displaysGen
 	displays := append([]Display(nil), r.displays...)
 	r.mu.Unlock()
 	for _, d := range selectedDisplays(displays, c.DisplayIndices) {
@@ -242,6 +245,10 @@ func (r *Runner) tick(cfg Config, now time.Time) error {
 			continue
 		}
 		r.mu.Lock()
+		if r.displaysGen != gen {
+			r.mu.Unlock()
+			continue
+		}
 		send, unchanged := r.tracker.Check(d.Index, img, now)
 		r.mu.Unlock()
 		if !send {

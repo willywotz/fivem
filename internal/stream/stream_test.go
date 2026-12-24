@@ -213,3 +213,35 @@ func TestRunnerSetDisplaysRefreshes(t *testing.T) {
 		t.Fatalf("new display tick = %+v", sent)
 	}
 }
+
+func TestRunnerDropsStaleCaptureAfterSetDisplays(t *testing.T) {
+	now := time.Unix(100, 0)
+	boundsA := image.Rect(0, 0, 10, 10)
+	boundsB := image.Rect(20, 0, 30, 10)
+	var sent []Frame
+	var r *Runner
+	first := true
+	r = NewRunner(Config{StreamID: "s1"}, []Display{{Index: 0, Bounds: boundsA}},
+		func(d Display) (*image.RGBA, error) {
+			if first {
+				first = false
+				r.SetDisplays([]Display{{Index: 0, Bounds: boundsB}})
+			}
+			return solid(2, 2, color.RGBA{1, 1, 1, 255}), nil
+		},
+		func(f Frame, _ Config) error { sent = append(sent, f); return nil },
+		func() time.Time { return now })
+	cfg := NormalizeConfig(Config{StreamID: "s1"})
+	if err := r.tick(cfg, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 0 {
+		t.Fatalf("stale capture must be dropped: %+v", sent)
+	}
+	if err := r.tick(cfg, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || sent[0].Bounds != boundsB || sent[0].Unchanged {
+		t.Fatalf("fresh capture = %+v", sent)
+	}
+}

@@ -2653,6 +2653,7 @@ function ensureLiveImage(index) {
     img.alt = liveAlt(index);
     entry = { img, url: '', lastAt: 0 };
     state.live.frames.set(index, entry);
+    els.liveImages.appendChild(img);
     return entry;
 }
 
@@ -2793,6 +2794,7 @@ function handleStreamFrame(frame) {
     const h = frame.header || {};
     if (!state.live.active || h.stream_id !== state.live.streamId) return;
     if (Array.isArray(h.displays)) {
+        const beforeSel = liveConfig().display_indices;
         state.live.displays = h.displays;
         const present = new Set(h.displays.map(d => d.index));
         state.live.checked = new Set([...state.live.checked].filter(i => present.has(i)));
@@ -2803,6 +2805,12 @@ function handleStreamFrame(frame) {
         renderLiveDisplays();
         syncLiveSelection();
         renderLiveImages();
+        if ((els.liveDisplayMode.value || 'all') !== 'all' && wsOpen()) {
+            const afterSel = liveConfig().display_indices;
+            if (beforeSel.join(',') !== afterSel.join(',')) {
+                wsSend({ action: 'stream_update', stream_id: state.live.streamId, ...liveConfig() });
+            }
+        }
     }
     const index = typeof h.display_index === 'number' ? h.display_index : 0;
     const keep = liveSelectedSet();
@@ -2843,6 +2851,7 @@ els.liveRate.addEventListener('change', sendLiveUpdate);
 els.liveQuality.addEventListener('change', sendLiveUpdate);
 els.liveDisplayMode.addEventListener('change', function () {
     renderLiveDisplays();
+    renderLiveImages();
     sendLiveUpdate();
 });
 els.shellBtn.addEventListener('click', runShell);

@@ -196,56 +196,48 @@ func TestFrameWriterDisplaysOnChange(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { _ = w.Run(ctx) }()
-	waitCount := func(n int) {
+	waitHeader := func(desc string, match func(ShotHeader) bool) ShotHeader {
 		deadline := time.Now().Add(time.Second)
 		for {
 			mu.Lock()
-			got := len(written)
+			frames := append([][]byte(nil), written...)
 			mu.Unlock()
-			if got >= n {
-				return
+			for _, raw := range frames {
+				hb, _, ok := parseShotFrame(raw)
+				if !ok {
+					continue
+				}
+				var h ShotHeader
+				if json.Unmarshal(hb, &h) != nil {
+					continue
+				}
+				if match(h) {
+					return h
+				}
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("timed out waiting for %d frames (have %d)", n, got)
+				t.Fatalf("timed out waiting for %s", desc)
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	headerAt := func(i int) ShotHeader {
-		mu.Lock()
-		raw := written[i]
-		mu.Unlock()
-		hb, _, ok := parseShotFrame(raw)
-		if !ok {
-			t.Fatalf("bad frame %d", i)
-		}
-		var h ShotHeader
-		if err := json.Unmarshal(hb, &h); err != nil {
-			t.Fatal(err)
-		}
-		return h
-	}
 	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	cfg := stream.NormalizeConfig(stream.Config{StreamID: "s1"})
-	_ = w.Submit(stream.Frame{DisplayIndex: 0, Bounds: image.Rect(0, 0, 10, 10), Image: img}, cfg)
-	waitCount(1)
-	if h := headerAt(0); len(h.Displays) != 1 || h.Displays[0].Bounds != a[0].Bounds {
-		t.Fatalf("first header displays = %+v", h.Displays)
-	}
+	_ = w.Submit(stream.Frame{DisplayIndex: 0, Bounds: a[0].Bounds, Image: img}, cfg)
+	waitHeader("initial displays", func(h ShotHeader) bool {
+		return len(h.Displays) == 1 && h.Displays[0].Bounds == a[0].Bounds
+	})
 	w.SetDisplays(b)
 	_ = w.Submit(stream.Frame{DisplayIndex: 0, Bounds: b[0].Bounds, Image: img}, cfg)
-	waitCount(2)
-	if h := headerAt(1); len(h.Displays) != 1 || h.Displays[0].Bounds != b[0].Bounds {
-		t.Fatalf("changed header displays = %+v", h.Displays)
-	}
+	waitHeader("changed displays", func(h ShotHeader) bool {
+		return !h.Unchanged && len(h.Displays) == 1 && h.Displays[0].Bounds == b[0].Bounds
+	})
 	_ = w.Submit(stream.Frame{DisplayIndex: 0, Bounds: b[0].Bounds, Image: img}, cfg)
-	waitCount(3)
-	if h := headerAt(2); len(h.Displays) != 0 {
-		t.Fatalf("unchanged frame must omit displays: %+v", h.Displays)
-	}
+	waitHeader("frame without displays", func(h ShotHeader) bool {
+		return !h.Unchanged && h.Displays == nil
+	})
 	w.SetDisplays(c)
-	waitCount(4)
-	if h := headerAt(3); !h.Unchanged || len(h.Displays) != 1 || h.Displays[0].Index != 1 {
-		t.Fatalf("display-only header = %+v", h)
-	}
+	waitHeader("display-only header", func(h ShotHeader) bool {
+		return h.Unchanged && len(h.Displays) == 1 && h.Displays[0].Index == 1
+	})
 }
