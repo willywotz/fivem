@@ -126,25 +126,28 @@ func UpdateClientStatus(cmd *UpdateClientStatusCommand) {
 }
 
 type wsRequest struct {
-	Action     string          `json:"action"`
-	Command    string          `json:"command"`
-	ShotID     string          `json:"shot_id"`
-	MergeID    string          `json:"merge_id"`
-	SDP        string          `json:"sdp"`
-	Candidate  json.RawMessage `json:"candidate"`
-	MaxSide    int             `json:"max_side"`
-	Quality    int             `json:"quality"`
-	TransferID string          `json:"transfer_id"`
-	Name       string          `json:"name"`
-	Path       string          `json:"path"`
-	Size       int64           `json:"size"`
-	Offset     int64           `json:"offset"`
-	Data       string          `json:"data"`
-	RequestID  string          `json:"request_id"`
-	SessionID  string          `json:"session_id"`
-	Shell      string          `json:"shell"`
-	Op         string          `json:"op"`
-	PID        int             `json:"pid"`
+	Action         string          `json:"action"`
+	Command        string          `json:"command"`
+	ShotID         string          `json:"shot_id"`
+	MergeID        string          `json:"merge_id"`
+	SDP            string          `json:"sdp"`
+	Candidate      json.RawMessage `json:"candidate"`
+	MaxSide        int             `json:"max_side"`
+	Quality        int             `json:"quality"`
+	TransferID     string          `json:"transfer_id"`
+	Name           string          `json:"name"`
+	Path           string          `json:"path"`
+	Size           int64           `json:"size"`
+	Offset         int64           `json:"offset"`
+	Data           string          `json:"data"`
+	RequestID      string          `json:"request_id"`
+	SessionID      string          `json:"session_id"`
+	StreamID       string          `json:"stream_id"`
+	DisplayIndices []int           `json:"display_indices,omitempty"`
+	FPS            int             `json:"fps"`
+	Shell          string          `json:"shell"`
+	Op             string          `json:"op"`
+	PID            int             `json:"pid"`
 }
 
 func handleWebsocket(from string) {
@@ -219,6 +222,9 @@ func runWebsocketSession(from string, onRegistered func()) (retErr error) {
 
 	shotP2P := newShotP2PManager(sendJSON, localMachineID, localHostname, localUsername)
 	defer shotP2P.closeAll()
+	inService, _ := svc.IsWindowsService()
+	streamMgr := newStreamManager(sendJSON, sendBinary, inService)
+	defer streamMgr.Close()
 
 	fileWriters := filetransfer.NewWriter(defaultFileDir())
 	defer fileWriters.CloseAll()
@@ -272,6 +278,12 @@ func runWebsocketSession(from string, onRegistered func()) (retErr error) {
 			handleTerminalTool(termMgr, sendJSON, localMachineID, req)
 		case "task_list", "task_kill", "service_list", "service_action":
 			handleTaskTool(sendJSON, localMachineID, req)
+		case "stream_start":
+			streamMgr.Start(req)
+		case "stream_update":
+			streamMgr.Update(req)
+		case "stream_stop":
+			streamMgr.Stop(req.StreamID)
 		default:
 			if strings.HasPrefix(req.Action, "shot_") {
 				shotP2P.handle(req.Action, req.ShotID, req.MergeID, req.SDP, req.Candidate, ShotOptions{

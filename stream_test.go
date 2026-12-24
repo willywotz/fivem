@@ -145,3 +145,38 @@ func TestFrameWriterRunSeqAndDisplays(t *testing.T) {
 		t.Fatalf("final header = %+v", h1)
 	}
 }
+
+func TestStreamHelperArgs(t *testing.T) {
+	cfg := stream.NormalizeConfig(stream.Config{StreamID: "s1", DisplayIndices: []int{0, 1}, MaxSide: 640, FPS: 5, Quality: 50})
+	got := streamHelperArgs(cfg)
+	want := "-stream stream_id=s1 max_side=640 quality=50 fps=5 displays=0,1"
+	if got != want {
+		t.Fatalf("args = %q, want %q", got, want)
+	}
+	cfg.DisplayIndices = nil
+	if got := streamHelperArgs(cfg); got != "-stream stream_id=s1 max_side=640 quality=50 fps=5" {
+		t.Fatalf("all displays args = %q", got)
+	}
+}
+
+func TestNextStreamRetry(t *testing.T) {
+	cases := []struct {
+		attempt int
+		ranFor  time.Duration
+		retry   bool
+		delay   time.Duration
+		next    int
+	}{
+		{0, time.Second, true, time.Second, 1},
+		{1, time.Second, true, 2 * time.Second, 2},
+		{2, time.Second, true, 4 * time.Second, 3},
+		{3, time.Second, false, 0, 3},
+		{3, 30 * time.Second, true, time.Second, 1},
+	}
+	for _, tc := range cases {
+		retry, delay, next := nextStreamRetry(tc.attempt, tc.ranFor)
+		if retry != tc.retry || delay != tc.delay || next != tc.next {
+			t.Fatalf("(%d,%v) = %v,%v,%d", tc.attempt, tc.ranFor, retry, delay, next)
+		}
+	}
+}
