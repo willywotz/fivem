@@ -2695,9 +2695,12 @@ function updateLiveStatus() {
 }
 
 function showLivePanel(show) {
+    const wasHidden = els.livePanel.hidden;
     els.livePanel.hidden = !show;
     els.liveBtn.textContent = state.live.enabled ? 'Stop' : 'Live';
     els.liveBtn.setAttribute('aria-pressed', state.live.enabled ? 'true' : 'false');
+    if (show && wasHidden && els.liveStopBtn.focus) els.liveStopBtn.focus();
+    if (!show && !wasHidden && els.liveBtn.focus) els.liveBtn.focus();
 }
 
 function startLive() {
@@ -2930,8 +2933,28 @@ function cleanupOnUnload() {
 window.addEventListener('beforeunload', cleanupOnUnload);
 window.addEventListener('unload', cleanupOnUnload);
 document.addEventListener('keydown', function (event) {
-    if (event.key === 'Escape' && !els.livePanel.hidden) stopLive('user', true, '');
-});
+    if (els.livePanel.hidden) return;
+    if (event.key === 'Escape') {
+        if (event.preventDefault) event.preventDefault();
+        if (event.stopPropagation) event.stopPropagation();
+        stopLive('user', true, '');
+        return;
+    }
+    if (event.key !== 'Tab') return;
+    const focusables = [...els.livePanel.querySelectorAll('button,select,input')]
+        .filter(node => !node.disabled && !node.hidden);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const target = event.target || document.activeElement;
+    if (event.shiftKey && target === first) {
+        if (event.preventDefault) event.preventDefault();
+        last.focus();
+    } else if (!event.shiftKey && target === last) {
+        if (event.preventDefault) event.preventDefault();
+        first.focus();
+    }
+}, true);
 document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'hidden') {
         if (state.live.active) stopLive('hidden', false, '');
