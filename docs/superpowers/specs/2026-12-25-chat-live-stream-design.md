@@ -6,21 +6,24 @@ Date: 2026-12-25
 
 Add a live screen stream to the chat page (`/chat`) for realtime monitoring of
 one selected machine. The main limit is agent resource use (CPU and memory),
-then network bandwidth. Smooth video is not necessary. A monitor view that
-updates about 2 times per second is sufficient.
+then network bandwidth. The stream runs as a hidden, silent background process:
+no window, no popup, no alert. The user can select frame size and frame rate.
 
 ## Goals
 
 - The chat page shows a live view of the selected machine and selected display.
 - The stream is off by default and runs only when the user turns it on.
-- Agent cost is low: no helper process start and no temp file for each frame.
+- Agent cost is low: no helper process start or temp file for each frame, and
+  no helper process when no stream runs.
 - Bandwidth is low: small frames, no frames when the screen does not change.
-- The user sees if the screen is static but the stream is still alive.
+- The helper has no visible effect: no console window, no notification, no
+  sound. Errors go to the event log only.
+- The user can select frame size and frames per second.
 
 ## Non-goals
 
 - Audio (the audio page and audio tools stay as they are).
-- Smooth video (more than 2 frames per second).
+- Smooth video (more than 5 frames per second).
 - Recording, playback history, or more than one viewer per stream.
 - Changes to the live wall (`/wall`) or the one-shot screenshot flow.
 
@@ -30,10 +33,13 @@ updates about 2 times per second is sufficient.
   The service cannot capture the desktop directly.
 - The existing one-shot screenshot path starts a helper process and writes a
   temp file for each screenshot. It is too heavy for repeated frames.
+- The existing audio helper pattern applies: helper in user session, own
+  WebSocket to the server, job object owned by the service.
 - The existing frame format is 2-byte big-endian header length, JSON header,
   then WebP image bytes. Add fields only; do not change or remove fields.
 - The chat page is one static HTML file with no build step.
-- Server state is in memory, as in `shotHub`. There is no database.
+- Server state is in memory, as in `shotHub` and `audioHub`. There is no
+  database.
 
 ## Approaches
 
@@ -43,67 +49,100 @@ updates about 2 times per second is sufficient.
    Weak: each frame starts a helper process and writes a temp file. Agent CPU
    per frame is high.
 
-2. **Persistent capture worker with change detection (chosen).** One helper
-   process stays alive per active stream. It captures, downscales, and hashes
-   the frame. It encodes and sends WebP only when the frame changes.
+2. **On-demand helper with change detection (chosen).** One hidden helper
+   process runs per active stream in the user session. It connects directly to
+   the server, captures, downscales, hashes, and encodes WebP only when the
+   frame changes.
    Strong: no process start or temp file per frame; near zero traffic when the
-   screen is static.
+   screen is static; service does no frame work; zero idle cost.
    Weak: new stream control messages and helper process lifetime management.
 
-3. **WebRTC video track (VP8/H264).** Smooth video with adaptive bitrate.
-   Strong: best motion.
-   Weak: highest agent CPU (video encode), highest complexity. Not needed for
-   monitoring.
+3. **Helper behind the service with loopback IPC.** The helper sends frames to
+   the service, and the service sends them to the server.
+   Strong: service stays the only network owner.
+   Weak: one extra hop and process copy per frame, a new IPC protocol, more
+   service CPU.
 
 Approach 2 was selected by the user.
 
+## Architecture
+
+```
+browser (/chat) ──WS── server ──WS── service (supervisor only)
+                          │
+                          └──WS── capture helper (hidden, per stream)
+                                    capture → scale → hash → encode changed → send
+```
+
+- **Capture helper (user session):** one process per active stream. It owns
+  capture, change detection, encode, the frame WebSocket, and optional P2P.
+- **Agent service (SYSTEM):** supervisor only. It starts and stops the helper
+  in the user session, watches its exit, retries with backoff, and watches the
+  console session. It does not touch frames.
+- **Server:** keeps an in-memory stream table (`stream_id` -> owner browser,
+  helper connection, service connection) and routes frames to the owner
+  browser only. No database, no outbox: this is an ephemeral real-time control
+  path, not a durable domain event.
+- **Browser:** one `<img>` element. Each frame replaces the object URL and
+  revokes the old one. It keeps no frame history.
+
 ## Design
+
+### Settings
+
+- Frame size (`max_side`): 360, 480, 640, or 960 px. Default 480 px.
+- Frame rate (`fps`): 1, 2, or 5. Default 2 fps.
+- Quality: fixed at WebP quality 30.
+- Display: selected display index. Default 0.
 
 ### Stream lifecycle
 
 1. The user turns on **Live** (button next to **Take screenshot**) on the chat
-   page. The page sends `stream_start` for the selected machine and
-   `display_index: 0`. Live always uses `max_side: 480` and `quality: 30`. The
-   **Low bandwidth** checkbox controls still screenshots only.
-2. The server finds the machine WebSocket and sends `stream_start` to the
-   agent. The server records the stream owner (browser connection) by
-   `stream_id`. If this machine already has a stream, the server sends
-   `stream_stop` with message `replaced` to the old browser first. The old
-   page turns Live off and shows "Replaced by another viewer".
-3. The agent starts one capture loop. In Windows service mode it starts one
-   persistent helper process in the user session and connects to it over a
-   loopback TCP socket on `127.0.0.1` with port `0`. The helper writes
-   `stream_listen:<port>` to stdout. The service reads this line from the
-   helper output pipe, then connects. After that, the TCP socket carries JSON
-   control lines (service to helper) and binary frames (helper to service).
-   In non-service mode the capture loop runs in the process directly.
-4. The first frame of each stream carries a `displays` list (index and bounds
-   for each active display). The page builds the display selector from this
-   list. To change display, it sends `stream_stop` then a new `stream_start`.
-5. The browser shows each frame in one `<img>` element. It replaces the
-   previous object URL and revokes it. It keeps no frame history.
-6. The stream stops on: user Stop, display change, machine change, tab hidden,
-   machine offline, WebSocket close, or a new stream for the same machine. On
-   tab visible or WebSocket reconnect, the page sends a new `stream_start`
-   with a new `stream_id` if Live is still on. A stream does not resume after a
+   page. The page sends `stream_start` with `machine_id`, new `stream_id`,
+   `display_index: 0`, and the selected `max_side` and `fps`.
+2. The server finds the machine service WebSocket. If this machine already has
+   a stream, the server sends `stream_stop` with message `replaced` to the old
+   browser first. The old page turns Live off and shows "Replaced by another
+   viewer". The server records the owner browser and sends `stream_start` to
+   the service.
+3. The service starts one hidden helper in the user session:
+   `FiveMTools.exe -stream stream_id=<id> display=<n> max_side=<n> quality=30 fps=<n>`
+   with `CREATE_NO_WINDOW`, redirected standard handles, and a job object.
+   The service records the active stream in memory.
+4. The helper connects to the server WebSocket and sends `stream_register`
+   (`stream_id`, `machine_id`, `hostname`, `username`). The server links the
+   helper connection to the stream.
+5. The helper runs one capture loop for that stream. The first frame sends the
+   display list (`displays`). The page builds the display selector from it.
+6. A change in frame size, frame rate, or display sends `stream_update`
+   (`stream_id`, `max_side`, `fps`, `display_index`). The server sends it to
+   the helper. The helper applies it without a process restart and sends one
+   frame at once.
+7. The stream stops on: user Stop, machine change, tab hidden, machine
+   offline, WebSocket close, or a new stream for the same machine. On tab
+   visible or WebSocket reconnect, the page sends a new `stream_start` with a
+   new `stream_id` if Live is still on. A stream does not resume after a
    disconnect.
 
-There is one active stream per browser page and one per machine. The agent
-stops a stream if no frame send succeeds for 30 seconds.
+There is one active stream per browser page and one per machine.
 
-### Capture loop (agent)
+### Capture helper
 
-- Capture only the selected display. Config: `stream_id`, `display_index`,
-  `max_side` (default 480), `quality` (default 30), max 2 frames per second.
+- Capture only the selected display. No console window, no UI, no sound.
 - Downscale to `max_side`, then compute a hash of the scaled pixels. If the
-  hash equals the previous hash, do not encode. Else encode WebP and send.
+  hash equals the previous hash, do not encode. Else encode WebP q30 and send.
+- Max one capture per frame interval (`1/fps`). The loop never builds a
+  backlog; one capture runs at a time.
 - Heartbeat: if no frame is sent for 5 seconds, send a header-only frame with
-  `unchanged: true` and no image bytes. The browser updates the "alive" time
-  and sends nothing back.
-- Frame drop: the sender keeps only the newest pending frame (one-slot
-  channel). A slow WebSocket or data channel must not block capture.
-- Idle watchdog: the agent stops the stream if no frame send succeeds for 30
-  seconds.
+  `unchanged: true` and no image bytes.
+- On `stream_update`, apply the new settings and send the next frame without
+  the hash check.
+- The sender keeps only the newest pending frame (one-slot channel). A slow
+  link must not block capture.
+- Idle watchdog: the helper stops the stream and exits if no frame send
+  succeeds for 30 seconds.
+- On `stream_stop`, the helper exits at once.
+- Helper logs go to the event log only (no console). No popup or alert.
 
 ### Frames
 
@@ -120,25 +159,35 @@ when zero):
 
 Image bytes are WebP when `unchanged` is false and the frame has no error.
 
+### Service supervisor
+
+- Start one helper per stream with `startInUserSessionPipe` and a job object
+  (`KILL_ON_JOB_CLOSE`), as in `audio_supervisor.go`.
+- Kill the helper if the active console session changes (`waitExited`).
+- If the helper exits while the stream is active, restart it up to 3 times
+  with exponential backoff (1 s, 2 s, 4 s). Reset the count after 30 seconds of
+  a running stream. After the third fail, send `stream_error` to the server
+  and stop supervising.
+- On `stream_stop` from the server, mark the stream inactive and close the
+  helper process handle. Helper exit is normal.
+- Non-service debug mode runs the same capture loop in the process directly.
+
 ### Transport and server routing
 
-- Start with the existing WebSocket relay. Add stream actions to `shotSignal`:
-  `stream_start`, `stream_stop`, and `stream_frame` (frames use the existing
-  binary frame path with a `stream_id` header). `stream_stop` uses the existing
-  `message` field for the reason: `user`, `replaced`, `machine`, `hidden`,
-  `offline`, or `error`.
-- The server keeps a stream table: `stream_id` -> owner browser and machine
-  connection. It sends each frame only to the owner browser, not to all chat
-  connections.
-- The server relays all `shot_signal` messages between browser and agent as it
-  does for P2P shots. Frames use the existing binary frame relay path, routed
-  by `stream_id`.
-- P2P data channel for streams is an optional later upgrade. Reuse the
-  existing `shot_offer` / `shot_answer` flow with `stream_id` on the data
-  channel if it opens before the first frame. If it does not open in 2
-  seconds, use the relay. Do not wait for P2P to start the stream.
-- Server cleanup: when a browser or machine disconnects, remove its streams and
-  send `stream_stop` to the other side.
+- The helper has its own WebSocket connection to the server: the same pattern
+  as the audio helper (`runAudioHelperSession`). The websocket carries the
+  helper's JSON signals and binary frames.
+- The server maps `stream_id` to the owner browser connection, the helper
+  connection, and the service connection. It accepts binary frames only from
+  the helper connection of that `stream_id` and sends them only to the owner
+  browser.
+- P2P data channel is an optional later upgrade. The helper owns it: reuse the
+  existing `shot_offer` / `shot_answer` flow over the helper WebSocket, with
+  `stream_id` on the data channel. If the channel does not open in 2 seconds,
+  use the relay. Do not wait for P2P to start the stream.
+- Server cleanup: when a browser, helper, or service disconnects, remove its
+  streams and send `stream_stop` to the other side with reason `offline` or
+  `machine`.
 
 ### Chat page UI
 
@@ -146,43 +195,53 @@ Add a **Live** toggle next to **Take screenshot**, and a collapsible stream
 panel between the machine header and the conversation:
 
 ```
-+----------------------------------------------------------+
-| Live view  [Display 1 v]   [Stop]   2 fps  12.4 KB/s  2s |
-| +------------------------------------------------------+ |
-| |                                                      | |
-| |                  <img> current frame                 | |
-| |                                                      | |
-| +------------------------------------------------------+ |
-+----------------------------------------------------------+
++-------------------------------------------------------------+
+| Live view  [Display 1 v] [480 px v] [2 fps v] [Stop]        |
+| 2.0 fps  14.2 KB/s  last frame 0.4s                         |
+| +---------------------------------------------------------+ |
+| |                                                         | |
+| |                   <img> current frame                   | |
+| |                                                         | |
+| +---------------------------------------------------------+ |
++-------------------------------------------------------------+
 ```
 
 - Panel is hidden until Live is on.
-- Controls: display selector (if the machine has more than one display),
-  Stop button, status line (frames per second, bytes per second, last frame
-  age).
+- Controls: display selector (if more than one display), frame size select
+  (360 / 480 / 640 / 960), frame rate select (1 / 2 / 5 fps), Stop button,
+  status line (actual fps, bytes per second, last frame age).
+- Control changes send `stream_update`; the stream stays live.
 - Empty and error states: "Waiting for frame...", "Machine offline",
-  "Stream stopped: <reason>".
+  "Replaced by another viewer", "Stream stopped: <reason>".
+- No dialog, popup, or sound. State stays in the panel.
 - The still-screenshot flow does not change.
 
 ### Footprint targets
 
-- Active screen change: 2 fps, typically 8-20 KB per frame at 480 px / q30,
-  about 30 KB/s worst case.
+Typical changed frame size at quality 30:
+
+| Frame size | Frame bytes | At 1 fps | At 2 fps (default) | At 5 fps |
+|---|---|---|---|---|
+| 360 px | 4–10 KB | 4–10 KB/s | 8–20 KB/s | 20–50 KB/s |
+| 480 px | 8–20 KB | 8–20 KB/s | 16–40 KB/s | 40–100 KB/s |
+| 640 px | 15–35 KB | 15–35 KB/s | 30–70 KB/s | 75–175 KB/s |
+| 960 px | 30–70 KB | 30–70 KB/s | 60–140 KB/s | 150–350 KB/s |
+
 - Static screen: one header-only heartbeat of about 150 bytes per 5 seconds.
-- No stream: helper process stopped, zero capture CPU.
-- Agent CPU: capture and scale once per frame; WebP encode only when the
-  screen changes.
+- No stream: no helper process, zero capture CPU.
+- Active stream: one helper process, capture and scale once per frame, WebP
+  encode only when the screen changes.
 
 ### Failure handling
 
-- Helper fails to start or exits: the agent restarts the helper up to 3 times
-  with exponential backoff (1 s, 2 s, 4 s) in the same stream. The retry count
-  resets after 30 seconds of a running stream. After the third fail, the agent
-  sends a `final` frame with `error`. The browser turns Live off and shows
-  "Stream stopped: <reason>". The browser does not retry by itself.
-- Helper control socket fails: stop the helper and treat as helper exit.
-- Relay send fails or is slow: drop frames; use the idle watchdog to stop a
-  stream that cannot send.
+- Helper fails to start or exits: the service restarts it up to 3 times with
+  backoff (1 s, 2 s, 4 s). After the third fail, the service sends
+  `stream_error`. The browser turns Live off and shows "Stream stopped:
+  <reason>". The browser does not retry by itself.
+- Helper control socket or WebSocket fails: helper exits; the service sees the
+  exit and applies the restart rule.
+- Relay send fails or is slow: drop frames; the helper idle watchdog stops a
+  stream that cannot send for 30 seconds.
 - Machine reconnect: streams for that machine stop. The user can turn Live on
   again.
 
@@ -191,32 +250,34 @@ panel between the machine header and the conversation:
 Follow the project test levels:
 
 - Functional: capture loop hashes, skips unchanged frames, sends heartbeat,
-  respects display selection, max_side and quality; server routes frames only
-  to the owner browser.
-- Race: `go test -race` on agent stream manager, server stream table, and
-  helper start/stop and frame send paths.
-- Failure: helper exits mid-stream, control socket closes, browser disconnects,
-  machine disconnects, duplicate `stream_start` replaces the old stream, slow
-  sender drops frames.
+  applies `stream_update` for size, fps, and display, respects limits; server
+  routes frames only from the stream helper to the owner browser.
+- Race: `go test -race` on helper loop and config update, service supervisor,
+  server stream table, and helper start/stop paths.
+- Failure: helper exits mid-stream, server disconnect, browser disconnect,
+  machine disconnect, duplicate `stream_start` replaces the old stream, slow
+  sender drops frames, retry backoff and reset.
 - Automation: chat page test in `server/testdata/chat_page_test.mjs` starts and
-  stops the stream, selects a display, replaces the image without a blob URL
-  leak, and handles hidden/visible tab.
+  stops Live, changes size and fps with `stream_update`, changes display,
+  replaces the image without a blob URL leak, and handles hidden/visible tab.
 
 ## Calls made during review
 
+- Architecture B: on-demand hidden helper in the user session, own WebSocket to
+  the server. Service is supervisor only. No loopback IPC.
 - Display list comes from the first frame (`displays`), not a separate query.
-- Live uses fixed 480 px / q30. Low bandwidth affects screenshots only.
+- Frame size (360/480/640/960, default 480) and frame rate (1/2/5, default 2)
+  are selectable. Quality is fixed at 30.
+- Setting and display changes use `stream_update`; the stream stays live.
 - A reconnect or tab-visible action starts a new stream with a new `stream_id`.
-  There is no keyframe request.
 - A new stream on the same machine replaces the old stream. The old page turns
   Live off.
-- The agent does helper retries. The browser does not retry.
-- The 30-second idle watchdog runs in the agent.
+- The service does helper retries. The browser does not retry.
+- The 30-second idle watchdog runs in the helper.
 
 ## Left to the builder
 
-- Exact helper auth for the loopback control socket, and how the service reads
-  the `stream_listen:` line without blocking other helper output.
 - Hash algorithm and sample step, and the exact downscale filter.
 - Exact CSS layout and mobile size of the stream panel.
+- Server auth for the helper WebSocket (use the audio helper trust model).
 - Whether P2P stream upgrade is in the first change or a follow-up change.
