@@ -168,5 +168,80 @@ func TestRunnerRaceUpdate(t *testing.T) {
 	go func() { _ = r.Run(ctx) }()
 	for i := 0; i < 100; i++ {
 		r.Update(Config{StreamID: "s1", FPS: 30, Quality: 30 + i%70})
+		r.SetDisplays(displays)
+	}
+}
+
+func TestRunnerSetDisplaysRefreshes(t *testing.T) {
+	now := time.Unix(100, 0)
+	boundsA := image.Rect(0, 0, 10, 10)
+	boundsB := image.Rect(20, 0, 30, 10)
+	boundsC := image.Rect(40, 0, 50, 10)
+	var sent []Frame
+	r := NewRunner(Config{StreamID: "s1", DisplayIndices: []int{0}}, []Display{{Index: 0, Bounds: boundsA}},
+		func(d Display) (*image.RGBA, error) { return solid(2, 2, color.RGBA{1, 1, 1, 255}), nil },
+		func(f Frame, _ Config) error { sent = append(sent, f); return nil },
+		func() time.Time { return now })
+	cfg := NormalizeConfig(Config{StreamID: "s1", DisplayIndices: []int{0}})
+	if err := r.tick(cfg, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || sent[0].Bounds != boundsA {
+		t.Fatalf("initial tick = %+v", sent)
+	}
+	sent = nil
+	r.SetDisplays([]Display{{Index: 0, Bounds: boundsB}})
+	if err := r.tick(cfg, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || sent[0].Bounds != boundsB || sent[0].Unchanged {
+		t.Fatalf("tick after display move = %+v", sent)
+	}
+	sent = nil
+	r.SetDisplays([]Display{{Index: 1, Bounds: boundsC}})
+	if err := r.tick(cfg, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 0 {
+		t.Fatalf("removed display must send nothing: %+v", sent)
+	}
+	cfg2 := NormalizeConfig(Config{StreamID: "s1", DisplayIndices: []int{1}})
+	if err := r.tick(cfg2, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || sent[0].DisplayIndex != 1 || sent[0].Bounds != boundsC {
+		t.Fatalf("new display tick = %+v", sent)
+	}
+}
+
+func TestRunnerDropsStaleCaptureAfterSetDisplays(t *testing.T) {
+	now := time.Unix(100, 0)
+	boundsA := image.Rect(0, 0, 10, 10)
+	boundsB := image.Rect(20, 0, 30, 10)
+	var sent []Frame
+	var r *Runner
+	first := true
+	r = NewRunner(Config{StreamID: "s1"}, []Display{{Index: 0, Bounds: boundsA}},
+		func(d Display) (*image.RGBA, error) {
+			if first {
+				first = false
+				r.SetDisplays([]Display{{Index: 0, Bounds: boundsB}})
+			}
+			return solid(2, 2, color.RGBA{1, 1, 1, 255}), nil
+		},
+		func(f Frame, _ Config) error { sent = append(sent, f); return nil },
+		func() time.Time { return now })
+	cfg := NormalizeConfig(Config{StreamID: "s1"})
+	if err := r.tick(cfg, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 0 {
+		t.Fatalf("stale capture must be dropped: %+v", sent)
+	}
+	if err := r.tick(cfg, now); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || sent[0].Bounds != boundsB || sent[0].Unchanged {
+		t.Fatalf("fresh capture = %+v", sent)
 	}
 }

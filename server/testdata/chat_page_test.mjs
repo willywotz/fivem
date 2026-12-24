@@ -501,6 +501,37 @@ for (const c of checks) {
 }
 up = jsonSent('stream_update').pop();
 assert.deepEqual(up.display_indices, [0, 1], 'multi display update');
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: liveId, seq: 5, display_index: 0 }, new Uint8Array([1]))) });
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: liveId, seq: 6, display_index: 1 }, new Uint8Array([2]))) });
+const revokedBeforeLayout = env.revoked.length;
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({
+  stream_id: liveId, seq: 7, display_index: 0,
+  displays: [{ index: 0, bounds: {} }, { index: 2, bounds: {} }],
+}, new Uint8Array([1]))) });
+assert.equal(env.context.__state.live.displays.length, 2, 'mid-stream display list accepted');
+assert.equal($('liveDisplayList').querySelectorAll('input').length, 2, 'mid-stream checkboxes updated');
+assert.equal(liveImgs().length, 1, 'removed display image dropped');
+assert.ok(env.revoked.length > revokedBeforeLayout, 'removed display blob revoked');
+$('liveDisplayMode').value = 'all';
+$('liveDisplayMode').dispatch('change');
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: liveId, seq: 8, display_index: 2 }, new Uint8Array([3]))) });
+assert.equal(liveImgs().length, 2, 'all mode shows frame for newly added display');
+$('liveDisplayMode').value = 'single';
+$('liveDisplayMode').dispatch('change');
+checks = $('liveDisplayList').querySelectorAll('input');
+const check2 = checks.find(c => c.getAttribute('data-index') === '2');
+assert.ok(check2, 'new display checkbox');
+check2.checked = true;
+check2.dispatch('change');
+assert.deepEqual(jsonSent('stream_update').pop().display_indices, [2], 'select new display');
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: liveId, seq: 9, display_index: 0, displays: [{ index: 0, bounds: {} }] }, new Uint8Array([4]))) });
+assert.deepEqual(jsonSent('stream_update').pop().display_indices, [0], 'removed selected display falls back and updates helper');
+$('liveDisplayMode').value = 'multi';
+$('liveDisplayMode').dispatch('change');
+const blobsBeforeAll = env.blobUrls.length;
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: liveId, seq: 10, display_index: 0 }, new Uint8Array([5]))) });
+assert.equal(env.blobUrls.length, blobsBeforeAll + 1, 'empty multi selection accepts frames as all displays');
+assert.equal(liveImgs().length, 1, 'empty multi selection shows current display');
 
 sendJSON({ action: 'stream_stop', stream_id: liveId, message: 'replaced' });
 assert.equal($('livePanel').hidden, false, 'replaced message keeps panel visible');
@@ -529,6 +560,8 @@ socket.onmessage({ data: toArrayBuffer(liveFrameBytes({
   stream_id: liveId3, seq: 1, display_index: 0,
   displays: [{ index: 0, bounds: {} }, { index: 1, bounds: {} }],
 }, new Uint8Array([1]))) });
+$('liveDisplayMode').value = 'multi';
+$('liveDisplayMode').dispatch('change');
 checks = $('liveDisplayList').querySelectorAll('input');
 for (const c of checks) {
   c.checked = true;
@@ -543,6 +576,13 @@ assert.deepEqual(resumed.display_indices, [0, 1], 'display selection kept on res
 sendJSON({ action: 'stream_error', stream_id: resumed.stream_id, message: 'helper failed' });
 assert.ok($('liveStatus').textContent.includes('Stream stopped: helper failed'), 'error status');
 assert.equal($('liveBtn').textContent, 'Live', 'live off after error');
+
+// Final error frame before the first display list still stops Live.
+$('liveBtn').click();
+const preDisplayErrId = jsonSent('stream_start').pop().stream_id;
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({ stream_id: preDisplayErrId, seq: 1, display_index: 0, final: true, error: 'capture failed' })) });
+assert.ok($('liveStatus').textContent.includes('Stream stopped: capture failed'), 'error before display list is shown');
+assert.equal(env.context.__state.live.enabled, false, 'live off after pre-display error');
 
 // Machine switch turns Live off.
 $('liveBtn').click();

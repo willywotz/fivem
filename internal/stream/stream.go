@@ -118,11 +118,13 @@ type Runner struct {
 	send     SendFunc
 	now      func() time.Time
 
-	mu          sync.Mutex
-	tracker     *Tracker
-	pending     *Config
-	lastSuccess time.Time
-	wake        chan struct{}
+	mu             sync.Mutex
+	tracker        *Tracker
+	pending        *Config
+	pendingRefresh bool
+	displaysGen    uint64
+	lastSuccess    time.Time
+	wake           chan struct{}
 }
 
 func NewRunner(cfg Config, displays []Display, capture CaptureFunc, send SendFunc, now func() time.Time) *Runner {
@@ -153,20 +155,37 @@ func (r *Runner) Update(cfg Config) {
 	}
 }
 
-func (r *Runner) takePending() *Config {
+func (r *Runner) SetDisplays(displays []Display) {
+	next := append([]Display(nil), displays...)
+	r.mu.Lock()
+	r.displays = next
+	r.displaysGen++
+	r.tracker.Reset()
+	r.pendingRefresh = true
+	r.mu.Unlock()
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (r *Runner) takePending() (*Config, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.pending == nil {
-		return nil
+	var cfg *Config
+	if r.pending != nil {
+		c := *r.pending
+		cfg = &c
+		r.pending = nil
 	}
-	cfg := *r.pending
-	r.pending = nil
-	return &cfg
+	refresh := r.pendingRefresh
+	r.pendingRefresh = false
+	return cfg, refresh
 }
 
 func (r *Runner) Run(ctx context.Context) error {
 	cfg := NormalizeConfig(Config{})
-	if next := r.takePending(); next != nil {
+	if next, _ := r.takePending(); next != nil {
 		cfg = *next
 	}
 	r.mu.Lock()
@@ -189,9 +208,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-r.wake:
-			if next := r.takePending(); next != nil {
+			next, refresh := r.takePending()
+			if next != nil {
 				cfg = *next
 				frameTicker.Reset(frameInterval(cfg.FPS))
+			}
+			if next != nil || refresh {
 				r.tick(cfg, r.now())
 			}
 		case <-frameTicker.C:
@@ -213,12 +235,20 @@ func frameInterval(fps int) time.Duration {
 
 func (r *Runner) tick(cfg Config, now time.Time) error {
 	c := NormalizeConfig(cfg)
-	for _, d := range r.selectedDisplays(c.DisplayIndices) {
+	r.mu.Lock()
+	gen := r.displaysGen
+	displays := append([]Display(nil), r.displays...)
+	r.mu.Unlock()
+	for _, d := range selectedDisplays(displays, c.DisplayIndices) {
 		img, err := r.capture(d)
 		if err != nil || img == nil {
 			continue
 		}
 		r.mu.Lock()
+		if r.displaysGen != gen {
+			r.mu.Unlock()
+			continue
+		}
 		send, unchanged := r.tracker.Check(d.Index, img, now)
 		r.mu.Unlock()
 		if !send {
@@ -237,16 +267,16 @@ func (r *Runner) tick(cfg Config, now time.Time) error {
 	return nil
 }
 
-func (r *Runner) selectedDisplays(indices []int) []Display {
+func selectedDisplays(displays []Display, indices []int) []Display {
 	if len(indices) == 0 {
-		return r.displays
+		return displays
 	}
 	wanted := make(map[int]bool, len(indices))
 	for _, i := range indices {
 		wanted[i] = true
 	}
 	out := make([]Display, 0, len(indices))
-	for _, d := range r.displays {
+	for _, d := range displays {
 		if wanted[d.Index] {
 			out = append(out, d)
 		}

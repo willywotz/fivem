@@ -180,3 +180,67 @@ func TestNextStreamRetry(t *testing.T) {
 		}
 	}
 }
+
+func TestFrameWriterDisplaysOnChange(t *testing.T) {
+	var mu sync.Mutex
+	var written [][]byte
+	a := []stream.Display{{Index: 0, Bounds: image.Rect(0, 0, 10, 10)}}
+	b := []stream.Display{{Index: 0, Bounds: image.Rect(20, 0, 30, 10)}}
+	c := []stream.Display{{Index: 1, Bounds: image.Rect(40, 0, 50, 10)}}
+	w := newFrameWriter(ShotHeader{StreamID: "s1"}, a, func(raw []byte) error {
+		mu.Lock()
+		written = append(written, append([]byte(nil), raw...))
+		mu.Unlock()
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = w.Run(ctx) }()
+	waitHeader := func(desc string, match func(ShotHeader) bool) ShotHeader {
+		deadline := time.Now().Add(time.Second)
+		for {
+			mu.Lock()
+			frames := append([][]byte(nil), written...)
+			mu.Unlock()
+			for _, raw := range frames {
+				hb, _, ok := parseShotFrame(raw)
+				if !ok {
+					continue
+				}
+				var h ShotHeader
+				if json.Unmarshal(hb, &h) != nil {
+					continue
+				}
+				if match(h) {
+					return h
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", desc)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	cfg := stream.NormalizeConfig(stream.Config{StreamID: "s1"})
+	_ = w.Submit(stream.Frame{DisplayIndex: 0, Bounds: a[0].Bounds, Image: img}, cfg)
+	waitHeader("initial displays", func(h ShotHeader) bool {
+		return len(h.Displays) == 1 && h.Displays[0].Bounds == a[0].Bounds
+	})
+	w.SetDisplays(b)
+	_ = w.Submit(stream.Frame{DisplayIndex: 0, Bounds: b[0].Bounds, Image: img}, cfg)
+	waitHeader("changed displays metadata", func(h ShotHeader) bool {
+		return len(h.Displays) == 1 && h.Displays[0].Bounds == b[0].Bounds
+	})
+	waitHeader("image with new bounds", func(h ShotHeader) bool {
+		return !h.Unchanged && h.DisplayBounds == b[0].Bounds
+	})
+	_ = w.Submit(stream.Frame{DisplayIndex: 0, Bounds: b[0].Bounds, Image: img}, cfg)
+	waitHeader("frame without displays", func(h ShotHeader) bool {
+		return !h.Unchanged && h.Displays == nil
+	})
+	w.SetDisplays(c)
+	waitHeader("display-only header", func(h ShotHeader) bool {
+		return h.Unchanged && len(h.Displays) == 1 && h.Displays[0].Index == 1
+	})
+}
