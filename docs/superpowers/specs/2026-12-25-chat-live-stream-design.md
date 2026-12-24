@@ -18,7 +18,7 @@ no window, no popup, no alert. The user can select frame size and frame rate.
 - Bandwidth is low: small frames, no frames when the screen does not change.
 - The helper has no visible effect: no console window, no notification, no
   sound. Errors go to the event log only.
-- The user can select frame size and frames per second.
+- The user can select displays, frame size, frames per second, and quality.
 
 ## Non-goals
 
@@ -90,34 +90,40 @@ browser (/chat) ──WS── server ──WS── service (supervisor only)
 
 ### Settings
 
-- Frame size (`max_side`): 360, 480, 640, or 960 px. Default 480 px.
-- Frame rate (`fps`): 1, 2, or 5. Default 2 fps.
-- Quality: fixed at WebP quality 30.
-- Display: selected display index. Default 0.
+- Display:
+  - **All displays** (default): every active display.
+  - **Single display**: one selected display index.
+  - **Multiple displays**: a selected list of display indices.
+  - Wire field: `display_indices` (array). An empty array means all displays.
+- Frame size (`max_side`): 360, 480, 640, or 960 px. Default 360 px.
+- Frame rate (`fps`): 1, 2, 5, 10, 15, or 30. Default 2 fps.
+- Quality (`quality`): 1 to 100. Default 30. Streams use their own range
+  1–100; the screenshot 10–90 range does not apply.
 
 ### Stream lifecycle
 
 1. The user turns on **Live** (button next to **Take screenshot**) on the chat
-   page. The page sends `stream_start` with `machine_id`, new `stream_id`,
-   `display_index: 0`, and the selected `max_side` and `fps`.
+   page. The page sends `stream_start` with `machine_id`, new `stream_id`, and
+   the selected `display_indices`, `max_side`, `fps`, and `quality`.
 2. The server finds the machine service WebSocket. If this machine already has
    a stream, the server sends `stream_stop` with message `replaced` to the old
    browser first. The old page turns Live off and shows "Replaced by another
    viewer". The server records the owner browser and sends `stream_start` to
    the service.
 3. The service starts one hidden helper in the user session:
-   `FiveMTools.exe -stream stream_id=<id> display=<n> max_side=<n> quality=30 fps=<n>`
+   `FiveMTools.exe -stream stream_id=<id> max_side=<n> quality=<n> fps=<n>`
    with `CREATE_NO_WINDOW`, redirected standard handles, and a job object.
-   The service records the active stream in memory.
+   The initial display list goes to the helper after it registers, or as
+   command-line indices. The service records the active stream in memory.
 4. The helper connects to the server WebSocket and sends `stream_register`
    (`stream_id`, `machine_id`, `hostname`, `username`). The server links the
    helper connection to the stream.
 5. The helper runs one capture loop for that stream. The first frame sends the
    display list (`displays`). The page builds the display selector from it.
-6. A change in frame size, frame rate, or display sends `stream_update`
-   (`stream_id`, `max_side`, `fps`, `display_index`). The server sends it to
-   the helper. The helper applies it without a process restart and sends one
-   frame at once.
+6. A change in display, frame size, frame rate, or quality sends
+   `stream_update` (`stream_id`, `display_indices`, `max_side`, `fps`,
+   `quality`). The server sends it to the helper. The helper applies it without
+   a process restart and sends one frame per selected display at once.
 7. The stream stops on: user Stop, machine change, tab hidden, machine
    offline, WebSocket close, or a new stream for the same machine. On tab
    visible or WebSocket reconnect, the page sends a new `stream_start` with a
@@ -128,17 +134,18 @@ There is one active stream per browser page and one per machine.
 
 ### Capture helper
 
-- Capture only the selected display. No console window, no UI, no sound.
-- Downscale to `max_side`, then compute a hash of the scaled pixels. If the
-  hash equals the previous hash, do not encode. Else encode WebP q30 and send.
-- Max one capture per frame interval (`1/fps`). The loop never builds a
-  backlog; one capture runs at a time.
-- Heartbeat: if no frame is sent for 5 seconds, send a header-only frame with
-  `unchanged: true` and no image bytes.
-- On `stream_update`, apply the new settings and send the next frame without
-  the hash check.
-- The sender keeps only the newest pending frame (one-slot channel). A slow
-  link must not block capture.
+- Capture each selected display. No console window, no UI, no sound.
+- For each display each tick: downscale to `max_side`, compute a hash of the
+  scaled pixels, and compare with that display's previous hash. If equal, do
+  not encode. Else encode WebP with `quality` and send.
+- Max one capture per display per frame interval (`1/fps`). The loop never
+  builds a backlog; one capture per display runs at a time.
+- Heartbeat: per selected display, if no frame is sent for 5 seconds, send a
+  header-only frame with `unchanged: true` and no image bytes.
+- On `stream_update`, apply the new settings, reset all per-display hashes,
+  and send the next frame per selected display without the hash check.
+- The sender keeps only the newest pending frame per display (one-slot
+  channel). A slow link must not block capture.
 - Idle watchdog: the helper stops the stream and exits if no frame send
   succeeds for 30 seconds.
 - On `stream_stop`, the helper exits at once.
@@ -157,7 +164,9 @@ when zero):
 - `displays` (array of `{index, bounds}`): active displays. Send only on
   `seq: 1`.
 
-Image bytes are WebP when `unchanged` is false and the frame has no error.
+Each display frame carries its own `display_index` and `display_bounds`.
+`seq` is one counter per stream and increases per sent frame. Image bytes are
+WebP when `unchanged` is false and the frame has no error.
 
 ### Service supervisor
 
@@ -195,21 +204,27 @@ Add a **Live** toggle next to **Take screenshot**, and a collapsible stream
 panel between the machine header and the conversation:
 
 ```
-+-------------------------------------------------------------+
-| Live view  [Display 1 v] [480 px v] [2 fps v] [Stop]        |
-| 2.0 fps  14.2 KB/s  last frame 0.4s                         |
-| +---------------------------------------------------------+ |
-| |                                                         | |
-| |                   <img> current frame                   | |
-| |                                                         | |
-| +---------------------------------------------------------+ |
-+-------------------------------------------------------------+
++---------------------------------------------------------------------------+
+| Live view  [All displays v] [360 px v] [2 fps v] [Quality 30 v]  [Stop]  |
+| 2.0 fps  14.2 KB/s  last frame 0.4s                                       |
+| +-------------------------------+  +-------------------------------+      |
+| |                               |  |                               |      |
+| |       <img> display 1         |  |       <img> display 2         |      |
+| |                               |  |                               |      |
+| +-------------------------------+  +-------------------------------+      |
++---------------------------------------------------------------------------+
 ```
 
 - Panel is hidden until Live is on.
-- Controls: display selector (if more than one display), frame size select
-  (360 / 480 / 640 / 960), frame rate select (1 / 2 / 5 fps), Stop button,
-  status line (actual fps, bytes per second, last frame age).
+- Controls:
+  - Display select: "All displays" (default), each single display, or
+    "Multiple displays..." with checkboxes.
+  - Frame size select: 360 / 480 / 640 / 960 px. Default 360 px.
+  - Frame rate select: 1 / 2 / 5 / 10 / 15 / 30 fps. Default 2 fps.
+  - Quality select: 1 to 100. Default 30.
+  - Stop button.
+  - Status line: actual fps, bytes per second, last frame age.
+- One `<img>` element per selected display in a responsive grid.
 - Control changes send `stream_update`; the stream stays live.
 - Empty and error states: "Waiting for frame...", "Machine offline",
   "Replaced by another viewer", "Stream stopped: <reason>".
@@ -218,19 +233,21 @@ panel between the machine header and the conversation:
 
 ### Footprint targets
 
-Typical changed frame size at quality 30:
+Typical changed frame size per display at quality 30. Multiply by the number
+of selected displays.
 
-| Frame size | Frame bytes | At 1 fps | At 2 fps (default) | At 5 fps |
-|---|---|---|---|---|
-| 360 px | 4–10 KB | 4–10 KB/s | 8–20 KB/s | 20–50 KB/s |
-| 480 px | 8–20 KB | 8–20 KB/s | 16–40 KB/s | 40–100 KB/s |
-| 640 px | 15–35 KB | 15–35 KB/s | 30–70 KB/s | 75–175 KB/s |
-| 960 px | 30–70 KB | 30–70 KB/s | 60–140 KB/s | 150–350 KB/s |
+| Frame size | Frame bytes | At 1 fps | At 2 fps (default) | At 15 fps | At 30 fps |
+|---|---|---|---|---|---|
+| 360 px (default) | 4–10 KB | 4–10 KB/s | 8–20 KB/s | 60–150 KB/s | 120–300 KB/s |
+| 480 px | 8–20 KB | 8–20 KB/s | 16–40 KB/s | 120–300 KB/s | 240–600 KB/s |
+| 640 px | 15–35 KB | 15–35 KB/s | 30–70 KB/s | 225–525 KB/s | 450–1050 KB/s |
+| 960 px | 30–70 KB | 30–70 KB/s | 60–140 KB/s | 450–1050 KB/s | 900–2100 KB/s |
 
-- Static screen: one header-only heartbeat of about 150 bytes per 5 seconds.
+- Static screen: one header-only heartbeat of about 150 bytes per 5 seconds per
+  selected display.
 - No stream: no helper process, zero capture CPU.
-- Active stream: one helper process, capture and scale once per frame, WebP
-  encode only when the screen changes.
+- Active stream: one helper process, capture and scale once per frame per
+  selected display, WebP encode only when that display changes.
 
 ### Failure handling
 
@@ -249,26 +266,30 @@ Typical changed frame size at quality 30:
 
 Follow the project test levels:
 
-- Functional: capture loop hashes, skips unchanged frames, sends heartbeat,
-  applies `stream_update` for size, fps, and display, respects limits; server
-  routes frames only from the stream helper to the owner browser.
+- Functional: capture loop hashes per display, skips unchanged frames, sends
+  heartbeat, applies `stream_update` for display, size, fps, and quality,
+  handles all / single / multiple displays, respects limits; server routes
+  frames only from the stream helper to the owner browser.
 - Race: `go test -race` on helper loop and config update, service supervisor,
   server stream table, and helper start/stop paths.
 - Failure: helper exits mid-stream, server disconnect, browser disconnect,
   machine disconnect, duplicate `stream_start` replaces the old stream, slow
   sender drops frames, retry backoff and reset.
 - Automation: chat page test in `server/testdata/chat_page_test.mjs` starts and
-  stops Live, changes size and fps with `stream_update`, changes display,
-  replaces the image without a blob URL leak, and handles hidden/visible tab.
+  stops Live, changes display, size, fps, and quality with `stream_update`,
+  shows all / single / multiple displays, replaces images without a blob URL
+  leak, and handles hidden/visible tab.
 
 ## Calls made during review
 
 - Architecture B: on-demand hidden helper in the user session, own WebSocket to
   the server. Service is supervisor only. No loopback IPC.
 - Display list comes from the first frame (`displays`), not a separate query.
-- Frame size (360/480/640/960, default 480) and frame rate (1/2/5, default 2)
-  are selectable. Quality is fixed at 30.
+- Display select: all (default), single, or multiple displays.
+- Frame size 360/480/640/960 (default 360), frame rate 1/2/5/10/15/30 (default
+  2), quality 1–100 (default 30) are selectable.
 - Setting and display changes use `stream_update`; the stream stays live.
+- Each display has its own hash, heartbeat, and latest-frame slot.
 - A reconnect or tab-visible action starts a new stream with a new `stream_id`.
 - A new stream on the same machine replaces the old stream. The old page turns
   Live off.
