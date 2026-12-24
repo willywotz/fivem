@@ -88,7 +88,6 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 		wsConnectionsMutex.Unlock()
 		audioRelay.Disconnect(c)
 		shotRelay.Disconnect(c)
-		streamRelay.Disconnect(c)
 		removeWallShotOwnerConn(c)
 		closeBrowserTermSessions(c)
 		if browser {
@@ -104,6 +103,7 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		wsConnectionsMachineIDMutex.Unlock()
+		streamRelay.Disconnect(c)
 		for _, id := range removedIDs {
 			clearMachineTermSessions(id)
 		}

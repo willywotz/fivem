@@ -66,6 +66,11 @@ func (h *streamHub) Handle(c *wsConn, s shotSignal) bool {
 			sendStreamOut([]streamOut{{c, shotSignal{Action: "stream_stop", StreamID: s.StreamID, Message: "offline"}}})
 			return true
 		}
+		if h.byID[s.StreamID] != nil {
+			h.mu.Unlock()
+			sendStreamOut([]streamOut{{c, shotSignal{Action: "stream_stop", StreamID: s.StreamID, Message: "in use"}}})
+			return true
+		}
 		wsConnectionsMachineIDMutex.Lock()
 		svc := wsConnectionsMachineID[s.MachineID]
 		wsConnectionsMachineIDMutex.Unlock()

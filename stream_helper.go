@@ -253,6 +253,12 @@ func runStreamHelperSession(cfg stream.Config) error {
 
 	const readTimeout = 60 * time.Second
 	_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
+	conn.SetPingHandler(func(appData string) error {
+		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(time.Second))
+	})
 	type ctrlMsg struct {
 		ctrl streamControl
 		err  error

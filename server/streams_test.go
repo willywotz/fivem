@@ -143,6 +143,25 @@ func TestStreamStopNotifiesBoth(t *testing.T) {
 	}
 }
 
+func TestStreamIDCollisionRejected(t *testing.T) {
+	f := newStreamFixture(t)
+	f.start(t, "s1")
+	_, svc2S := wsPair(t)
+	registerShotMachine(t, "m2", svc2S)
+	b2C, b2S := wsPair(t)
+	f.hub.Handle(b2S, shotSignal{Action: "stream_start", StreamID: "s1", MachineID: "m2"})
+	if got := readShotSignal(t, b2C); got.Action != "stream_stop" || got.Message != "in use" {
+		t.Fatalf("collision stop = %+v", got)
+	}
+	// The original session still routes frames to its owner.
+	frame := makeShotFrame(t, map[string]any{"stream_id": "s1"}, []byte{4})
+	f.hub.RouteFrame(f.helperS, "s1", frame)
+	_ = f.browserC.SetReadDeadline(time.Now().Add(time.Second))
+	if _, got, err := f.browserC.ReadMessage(); err != nil || !bytes.Equal(got, frame) {
+		t.Fatalf("owner frame lost after collision err=%v", err)
+	}
+}
+
 func TestStreamHelperReconnect(t *testing.T) {
 	f := newStreamFixture(t)
 	f.start(t, "s1")

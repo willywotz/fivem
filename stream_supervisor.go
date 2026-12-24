@@ -63,6 +63,7 @@ type streamManager struct {
 	sendJSON   func(any) error
 	sendBinary func([]byte) error
 	inService  bool
+	wg         sync.WaitGroup
 }
 
 func newStreamManager(sendJSON func(any) error, sendBinary func([]byte) error, inService bool) *streamManager {
@@ -153,6 +154,7 @@ func (m *streamManager) Start(req wsRequest) {
 			m.stopEntry(old)
 		}
 		m.active[cfg.StreamID] = e
+		m.wg.Add(1)
 		m.mu.Unlock()
 		go m.supervise(e)
 		return
@@ -299,8 +301,6 @@ func (m *streamManager) Close() {
 		locals = append(locals, ls)
 		delete(m.local, id)
 	}
-	job := m.job
-	m.job = 0
 	m.mu.Unlock()
 	for _, e := range entries {
 		m.stopEntry(e)
@@ -308,13 +308,22 @@ func (m *streamManager) Close() {
 	for _, ls := range locals {
 		ls.cancel()
 	}
+	m.wg.Wait()
+	m.mu.Lock()
+	job := m.job
+	m.job = 0
+	m.mu.Unlock()
 	if job != 0 {
 		_ = windows.CloseHandle(job)
 	}
 }
 
 func (m *streamManager) supervise(e *streamEntry) {
+	defer m.wg.Done()
 	for {
+		if e.isStopped() {
+			return
+		}
 		sessionID := windows.WTSGetActiveConsoleSessionId()
 		exe, err := os.Executable()
 		started := time.Now()
@@ -327,7 +336,13 @@ func (m *streamManager) supervise(e *streamEntry) {
 			err = startErr
 			if startErr == nil {
 				e.setHandle(handle)
-				stopped := waitStreamProcess(handle, done, e.stopCh, sessionID)
+				stopped := false
+				if e.isStopped() {
+					_ = windows.TerminateProcess(handle, 1)
+					stopped = true
+				} else {
+					stopped = waitStreamProcess(handle, done, e.stopCh, sessionID)
+				}
 				e.setHandle(0)
 				_ = windows.CloseHandle(handle)
 				if stopped || e.isStopped() {
@@ -369,6 +384,7 @@ func waitStreamProcess(handle windows.Handle, done <-chan struct{}, stop <-chan 
 		case <-done:
 			return false
 		case <-stop:
+			_ = windows.TerminateProcess(handle, 1)
 			return true
 		case <-t.C:
 			if windows.WTSGetActiveConsoleSessionId() != sessionID {

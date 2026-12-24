@@ -223,6 +223,7 @@ assert.ok(html.includes('1 Global chat'), 'page 1 nav label');
 assert.ok(html.includes('href="/wall"'), 'link to thumbnail wall page');
 assert.ok(html.includes('3 Thumbnail wall'), 'page 3 nav label');
 assert.ok(html.includes('id="livePanel"') && html.includes('id="liveBtn"'), 'live panel and button exist');
+assert.ok(html.includes('.live-panel[hidden]'), 'hidden rule overrides panel display');
 assert.ok(html.includes('flex: 1 0 100%'), 'telemetry info row uses full width');
 assert.ok(!html.includes('max-height: 240px'), 'source list has no overflow scrollbar');
 assert.ok(!html.includes('Active sessions'), 'active sessions zone removed');
@@ -489,6 +490,8 @@ check1.checked = true;
 check1.dispatch('change');
 up = jsonSent('stream_update').pop();
 assert.deepEqual(up.display_indices, [1], 'single display update');
+assert.equal(liveImgs().length, 1, 'deselected display image removed');
+assert.ok(liveImgs()[0].alt.includes('Display 1'), 'only selected display image remains');
 $('liveDisplayMode').value = 'multi';
 $('liveDisplayMode').dispatch('change');
 checks = $('liveDisplayList').querySelectorAll('input');
@@ -514,12 +517,30 @@ for (const fn of env.documentListeners.visibilitychange || []) fn();
 const hiddenStop = jsonSent('stream_stop').pop();
 assert.equal(hiddenStop.message, 'hidden', 'hidden sends stop');
 assert.equal(env.context.__state.live.active, false, 'inactive while hidden');
+const startsWhileHidden = jsonSent('stream_start').length;
+socket.onopen();
+assert.equal(jsonSent('stream_start').length, startsWhileHidden, 'onopen while hidden does not restart live');
 env.document.visibilityState = 'visible';
 for (const fn of env.documentListeners.visibilitychange || []) fn();
 const liveId3 = jsonSent('stream_start').pop().stream_id;
 assert.equal(jsonSent('stream_start').length, liveStartsBefore + 2, 'visible restarts stream');
 assert.notEqual(liveId3, liveId2, 'new stream id after visible');
-sendJSON({ action: 'stream_error', stream_id: liveId3, message: 'helper failed' });
+socket.onmessage({ data: toArrayBuffer(liveFrameBytes({
+  stream_id: liveId3, seq: 1, display_index: 0,
+  displays: [{ index: 0, bounds: {} }, { index: 1, bounds: {} }],
+}, new Uint8Array([1]))) });
+checks = $('liveDisplayList').querySelectorAll('input');
+for (const c of checks) {
+  c.checked = true;
+  c.dispatch('change');
+}
+env.document.visibilityState = 'hidden';
+for (const fn of env.documentListeners.visibilitychange || []) fn();
+env.document.visibilityState = 'visible';
+for (const fn of env.documentListeners.visibilitychange || []) fn();
+const resumed = jsonSent('stream_start').pop();
+assert.deepEqual(resumed.display_indices, [0, 1], 'display selection kept on resume');
+sendJSON({ action: 'stream_error', stream_id: resumed.stream_id, message: 'helper failed' });
 assert.ok($('liveStatus').textContent.includes('Stream stopped: helper failed'), 'error status');
 assert.equal($('liveBtn').textContent, 'Live', 'live off after error');
 
