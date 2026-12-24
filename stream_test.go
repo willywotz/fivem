@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"image"
 	"image/color"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/willywotz/fivem/internal/stream"
 )
@@ -48,5 +51,97 @@ func TestEncodeStreamFrameHeaderOnly(t *testing.T) {
 	}
 	if !got.Unchanged || got.Seq != 3 || got.StreamID != "s1" {
 		t.Fatalf("header = %+v", got)
+	}
+}
+
+func TestStreamConfigFromArgs(t *testing.T) {
+	cfg := streamConfigFromArgs([]string{"stream_id=s1", "max_side=640", "quality=50", "fps=10", "displays=1,0"})
+	if cfg.StreamID != "s1" || cfg.MaxSide != 640 || cfg.Quality != 50 || cfg.FPS != 10 {
+		t.Fatalf("cfg = %+v", cfg)
+	}
+	if len(cfg.DisplayIndices) != 2 || cfg.DisplayIndices[0] != 1 || cfg.DisplayIndices[1] != 0 {
+		t.Fatalf("displays = %+v", cfg.DisplayIndices)
+	}
+	if len(streamConfigFromArgs([]string{"stream_id=s1"}).DisplayIndices) != 0 {
+		t.Fatal("no displays token means all displays")
+	}
+}
+
+func TestFrameWriterOneSlotAndSeq(t *testing.T) {
+	var written [][]byte
+	w := newFrameWriter(ShotHeader{StreamID: "s1", MachineID: "m1"}, []stream.Display{{Index: 0}}, func(b []byte) error {
+		written = append(written, b)
+		return nil
+	})
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	cfg := stream.NormalizeConfig(stream.Config{StreamID: "s1"})
+	for i := 0; i < 3; i++ {
+		if err := w.Submit(stream.Frame{DisplayIndex: 0, Bounds: image.Rect(0, 0, 2, 2), Image: img}, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w.pendingCount() != 1 {
+		t.Fatalf("pending = %d, want 1", w.pendingCount())
+	}
+}
+
+func TestFrameWriterRunSeqAndDisplays(t *testing.T) {
+	var mu sync.Mutex
+	var written [][]byte
+	w := newFrameWriter(ShotHeader{StreamID: "s1", MachineID: "m1"},
+		[]stream.Display{{Index: 0, Bounds: image.Rect(0, 0, 2, 2)}},
+		func(b []byte) error {
+			mu.Lock()
+			written = append(written, append([]byte(nil), b...))
+			mu.Unlock()
+			return nil
+		})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = w.Run(ctx) }()
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	cfg := stream.NormalizeConfig(stream.Config{StreamID: "s1"})
+	if err := w.Submit(stream.Frame{DisplayIndex: 0, Bounds: image.Rect(0, 0, 2, 2), Image: img}, cfg); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		mu.Lock()
+		n := len(written)
+		mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("writer did not write frame")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := w.SendFinal(""); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	hb, _, ok := parseShotFrame(written[0])
+	if !ok {
+		t.Fatal("bad first frame")
+	}
+	var h0 ShotHeader
+	if err := json.Unmarshal(hb, &h0); err != nil {
+		t.Fatal(err)
+	}
+	if h0.Seq != 1 || len(h0.Displays) != 1 || h0.StreamID != "s1" {
+		t.Fatalf("first header = %+v", h0)
+	}
+	hb, _, ok = parseShotFrame(written[1])
+	if !ok {
+		t.Fatal("bad final frame")
+	}
+	var h1 ShotHeader
+	if err := json.Unmarshal(hb, &h1); err != nil {
+		t.Fatal(err)
+	}
+	if !h1.Final || h1.Seq != 2 {
+		t.Fatalf("final header = %+v", h1)
 	}
 }
