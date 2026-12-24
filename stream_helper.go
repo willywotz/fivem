@@ -63,6 +63,8 @@ func (w *frameWriter) SetDisplays(displays []stream.Display) {
 	w.mu.Lock()
 	w.displays = append([]stream.Display(nil), displays...)
 	w.displaysDirty = true
+	// Queued frames hold old bounds; drop them so new metadata never labels old images.
+	w.pending = make(map[int]streamPending)
 	w.mu.Unlock()
 	select {
 	case w.wake <- struct{}{}:
@@ -297,8 +299,8 @@ func runStreamHelperSession(cfg stream.Config) error {
 			return
 		}
 		displays = next
-		runner.SetDisplays(next)
 		w.SetDisplays(next)
+		runner.SetDisplays(next)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

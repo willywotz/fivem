@@ -229,8 +229,11 @@ func TestFrameWriterDisplaysOnChange(t *testing.T) {
 	})
 	w.SetDisplays(b)
 	_ = w.Submit(stream.Frame{DisplayIndex: 0, Bounds: b[0].Bounds, Image: img}, cfg)
-	waitHeader("changed displays", func(h ShotHeader) bool {
-		return !h.Unchanged && len(h.Displays) == 1 && h.Displays[0].Bounds == b[0].Bounds
+	waitHeader("changed displays metadata", func(h ShotHeader) bool {
+		return len(h.Displays) == 1 && h.Displays[0].Bounds == b[0].Bounds
+	})
+	waitHeader("image with new bounds", func(h ShotHeader) bool {
+		return !h.Unchanged && h.DisplayBounds == b[0].Bounds
 	})
 	_ = w.Submit(stream.Frame{DisplayIndex: 0, Bounds: b[0].Bounds, Image: img}, cfg)
 	waitHeader("frame without displays", func(h ShotHeader) bool {

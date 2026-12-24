@@ -2743,8 +2743,11 @@ function pauseLiveForDisconnect() {
 }
 
 function liveSelectedSet() {
-    if ((els.liveDisplayMode.value || 'all') === 'all') return null;
-    return new Set(liveConfig().display_indices);
+    const mode = els.liveDisplayMode.value || 'all';
+    if (mode === 'all') return null;
+    const indices = liveConfig().display_indices;
+    if (mode === 'multi' && indices.length === 0) return null;
+    return new Set(indices);
 }
 
 function pruneRemovedLiveDisplays(keep) {
@@ -2812,6 +2815,10 @@ function handleStreamFrame(frame) {
             }
         }
     }
+    if (h.error && h.final) {
+        stopLive('remote', true, 'Stream stopped: ' + h.error);
+        return;
+    }
     const index = typeof h.display_index === 'number' ? h.display_index : 0;
     const keep = liveSelectedSet();
     if (keep && !keep.has(index)) return;
@@ -2831,9 +2838,6 @@ function handleStreamFrame(frame) {
     state.live.lastFrameAt = now;
     state.live.stats.push({ t: now, bytes });
     updateLiveStatus();
-    if (h.error && h.final) {
-        stopLive('remote', true, 'Stream stopped: ' + h.error);
-    }
 }
 
 /* ---------- events ---------- */
